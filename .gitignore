@@ -1,0 +1,6 @@
+/.sunrise
+/target
+/.horizon
+__pycache__/
+*.pyc
+*.log
