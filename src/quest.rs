@@ -1,4 +1,25 @@
-//! 任务静态定义结构（由 `data/questcore/quests/*.json` 生成到 `quests_gen.rs`）。
+//! 任务静态定义结构（由 `data/questcore/quests/*.json` 经 `tools/gen_quests_rs.py` 生成到 `quests_gen.rs`）。
+
+/// 统一规范化任务 id：trim、小写、无命名空间时补默认 `questcore:`。
+/// 所有前置比较、completed 集合、tracked_id 序列化与命令参数比较都走这一个函数。
+pub fn canon_id(raw: &str) -> String {
+    let s = raw.trim().trim_start_matches('#').to_ascii_lowercase();
+    if s.is_empty() {
+        return String::new();
+    }
+    if s.contains(':') {
+        s
+    } else {
+        format!("questcore:{s}")
+    }
+}
+
+/// 判断两个任务 id（可一个带前缀一个不带）是否指向同一个任务。
+pub fn same_id(a: &str, b: &str) -> bool {
+    let a = a.trim();
+    let b = b.trim();
+    !a.is_empty() && !b.is_empty() && canon_id(a) == canon_id(b)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObjKind {
@@ -17,6 +38,7 @@ impl ObjKind {
             Self::Craft => "合成",
         }
     }
+
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -47,24 +69,40 @@ pub struct QuestDef {
     pub title: &'static str,
     pub desc: &'static str,
     pub icon: &'static str,
+    pub category: &'static str,
+    pub priority: i32,
+    /// 节点树显式坐标（逻辑像素）；None 表示按前置深度自动分列布局。
+    pub pos: Option<(i32, i32)>,
     pub requires: &'static [&'static str],
     pub objectives: &'static [ObjectiveDef],
     pub rewards: &'static [RewardDef],
 }
 
-/// 规范化任务 id：允许玩家只输入 `collect_logs` 而省略 `questcore:` 前缀。
-pub fn normalize_id(input: &str) -> String {
-    let s = input.trim();
-    if s.contains(':') {
-        s.to_string()
-    } else {
-        format!("questcore:{s}")
+/// 分类显示名（常见分类给中文，自定义分类原样显示）。
+pub fn category_label(cat: &str) -> String {
+    match cat {
+        "default" => "默认".to_string(),
+        "survival" => "生存".to_string(),
+        "combat" => "战斗".to_string(),
+        "tech" => "技术".to_string(),
+        "explore" => "探索".to_string(),
+        other => other.to_string(),
     }
 }
 
+/// 规范化任务 id：允许玩家只输入 `collect_logs` 而省略 `questcore:` 前缀。
+pub fn normalize_id(input: &str) -> String {
+    canon_id(input)
+}
+
+/// 在任务表中按规范化 id 查找（定义 id 带不带前缀都能匹配）。
 pub fn find_quest(quests: &[QuestDef], id: &str) -> Option<usize> {
-    let norm = normalize_id(id);
-    quests.iter().position(|q| q.id == norm || q.id == id)
+    let norm = canon_id(id);
+    if norm.is_empty() {
+        return None;
+    }
+    let _ = &norm;
+    quests.iter().position(|q| same_id(q.id, id))
 }
 
 pub fn is_tag_pattern<'a>(pat: &'a str) -> Option<&'a str> {

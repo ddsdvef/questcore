@@ -1,6 +1,9 @@
 {
   "id": "questcore:collect_logs",
   "order": 10,
+  "category": "survival",
+  "priority": 100,
+  "position": { "x": 40, "y": 140 },
   "title": "第一步：采集原木",
   "desc": "砍树并拾取 10 个原木（支持各类原木）",
   "icon": "minecraft:oak_log",
@@ -8,22 +11,13 @@
   "objectives": [
     {
       "type": "collect",
-      "match": [
-        "#minecraft:logs"
-      ],
+      "match": ["#minecraft:logs"],
       "count": 10,
       "label": "原木"
     }
   ],
   "rewards": [
-    {
-      "type": "item",
-      "id": "minecraft:bread",
-      "count": 4
-    },
-    {
-      "type": "xp",
-      "points": 20
-    }
+    { "type": "item", "id": "minecraft:bread", "count": 4 },
+    { "type": "xp", "points": 20 }
   ]
 }

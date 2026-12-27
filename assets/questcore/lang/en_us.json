@@ -1,14 +1,21 @@
 {
   "questcore.setting.hud_shown": "Quest HUD",
   "questcore.setting.hud_shown.tooltip": "Show the tracked quest title, x/y progress and description in the top-right corner.",
+  "questcore.setting.hud_collapsed": "Collapse quest HUD by default",
+  "questcore.setting.hud_collapsed.tooltip": "Start with the HUD as a compact single-line badge. Toggle with H, the HUD button or /qc hud; changes are persisted.",
   "questcore.setting.hud_desc": "Show quest description on HUD",
-  "questcore.setting.hud_desc.tooltip": "Draw one or two lines of quest description under the objective counters.",
+  "questcore.setting.hud_desc.tooltip": "Draw quest description lines under the objective counters.",
   "questcore.setting.big_text": "Large text (touch friendly)",
   "questcore.setting.big_text.tooltip": "Scale up quest book text and icons for easier reading on touchscreens.",
   "questcore.setting.hud_scale": "HUD scale",
   "questcore.setting.hud_scale.tooltip": "Overall scale of the top-right quest HUD (0.8-2.0).",
+  "questcore.setting.hud_y_offset": "HUD top offset",
+  "questcore.setting.hud_y_offset.tooltip": "Vertical offset from the top of the screen (0-160, default 52) to avoid touch overlays.",
+  "questcore.key.category": "QuestCore",
+  "questcore.key.open_book": "Open / close quest book",
+  "questcore.key.toggle_hud": "Collapse / expand quest HUD",
   "questcore.msg.tracked": "§a[QuestCore] Tracking quest: §f%s",
-  "questcore.msg.untracked": "§e[QuestCore] Untracked (HUD falls back to the first active quest).",
+  "questcore.msg.untracked": "§e[QuestCore] Untracked (HUD auto-picks an unlocked, unfinished quest).",
   "questcore.msg.auto_track": "§b[QuestCore] Auto-tracking: §f%s",
   "questcore.msg.reward_hint": "§7Rewards granted (items / XP). Open the quest book to see what comes next."
 }

@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""从 data/questcore/quests/*.json 生成 src/quests_gen.rs（不使用 include!）。"""
+"""从 data/questcore/quests/*.json 生成 src/quests_gen.rs（不使用 include!）。
+
+可选字段向后兼容：
+  category: string，默认 "default"
+  priority: int，默认 0
+  position: {"x": int, "y": int} 或 col/row（"col"/"row" 若成对出现则按列行换算近似坐标，也可直接给 x/y）
+"""
 import json
 import pathlib
 import re
@@ -11,6 +17,8 @@ OUT = ROOT / "src" / "quests_gen.rs"
 
 VALID_KINDS = {"collect", "break", "kill", "craft"}
 ID_RE = re.compile(r"^[a-z0-9_.-]+:[a-z0-9_./-]+$")
+CAT_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
+DEFAULT_CAT = "default"
 
 
 def rs_str(s: str) -> str:
@@ -21,18 +29,42 @@ def rs_str_slice(items) -> str:
     return "&[" + ", ".join(rs_str(x) for x in items) + "]"
 
 
+def norm_id(s: str) -> str:
+    s = s.strip().lower()
+    return s if ":" in s else f"questcore:{s}"
+
+
+def position_of(obj):
+    p = obj.get("position")
+    if isinstance(p, dict):
+        if "x" in p and "y" in p:
+            return (int(p["x"]), int(p["y"]))
+        if "col" in p and "row" in p:
+            return (int(p["col"]) * 240 + 40, int(p["row"]) * 112 + 40)
+    if "col" in obj and "row" in obj:
+        return (int(obj["col"]) * 240 + 40, int(obj["row"]) * 112 + 40)
+    return None
+
+
 def load_all():
     quests = []
     seen = set()
     for p in sorted(QDIR.glob("*.json")):
         obj = json.loads(p.read_text(encoding="utf-8"))
-        qid = obj["id"]
+        qid = norm_id(obj["id"])
         if not ID_RE.match(qid):
             raise SystemExit(f"{p.name}: invalid id {qid!r}")
         if qid in seen:
             raise SystemExit(f"{p.name}: duplicate id {qid!r}")
         seen.add(qid)
-        for r in obj.get("requires", []):
+        obj["id"] = qid
+        cat = str(obj.get("category", DEFAULT_CAT) or DEFAULT_CAT).strip().lower()
+        if not CAT_RE.match(cat):
+            raise SystemExit(f"{p.name}: invalid category {cat!r}")
+        obj["category"] = cat
+        obj["priority"] = int(obj.get("priority", 0))
+        obj["requires"] = [norm_id(r) for r in obj.get("requires", [])]
+        for r in obj["requires"]:
             if not ID_RE.match(r):
                 raise SystemExit(f"{p.name}: invalid requires id {r!r}")
         for o in obj["objectives"]:
@@ -62,12 +94,17 @@ def gen() -> str:
         "pub static QUESTS: &[QuestDef] = &[",
     ]
     for q in quests:
+        pos = position_of(q)
+        pos_rs = f"Some(({pos[0]}, {pos[1]}))" if pos is not None else "None"
         lines.append("    QuestDef {")
         lines.append(f"        id: {rs_str(q['id'])},")
         lines.append(f"        order: {int(q.get('order', 100))},")
         lines.append(f"        title: {rs_str(q['title'])},")
         lines.append(f"        desc: {rs_str(q.get('desc', ''))},")
         lines.append(f"        icon: {rs_str(q.get('icon', 'minecraft:paper'))},")
+        lines.append(f"        category: {rs_str(q['category'])},")
+        lines.append(f"        priority: {q['priority']},")
+        lines.append(f"        pos: {pos_rs},")
         lines.append(f"        requires: {rs_str_slice(q.get('requires', []))},")
         objs = []
         for o in q["objectives"]:

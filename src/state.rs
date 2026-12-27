@@ -1,10 +1,12 @@
 //! 玩家任务进度状态（纯数据，附件持久化 + sync + copy_on_death）。
 //!
-//! 紧凑编码：
-//! - `tracked`: 追踪任务索引 + 1（0 = 未追踪）
-//! - `done`: 已完成任务位图（按任务索引 bit 位，变长 LE u32 字节串）
-//! - `cur`: 每个有进度的任务一个记录 `[q_index: u16, obj_count: u8, progresses: u32 * obj_count]`，
-//!   按 `q_index` 严格升序排列（编码确定性保证，只在变化时写附件）。
+//! 内部索引仍用 `u16` 紧凑存储（`tracked = 任务下标 + 1`），但：
+//! - 所有对外读写 `tracked_id` 的接口返回/接收**规范化完整任务 id**（`questcore:xxx`）；
+//! - NBT 持久化与同步显式写出 `completed`（已完成规范 id 列表）、`unlocked`（已解锁未完成规范 id 列表）、
+//!   `tracked_id`（规范 id 或空串）、`cur`（每项含 `id` + `current` 数组 + `target` 目标值数组），
+//!   反序列化时**以 `id` 而非数组下标还原**，调整 JSON 顺序/插入新任务也不会错位。
+
+use crate::quest::{canon_id, find_quest, QuestDef};
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct QuestProgress {
@@ -12,21 +14,14 @@ pub struct QuestProgress {
     pub counts: Vec<u32>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct PlayerQuestState {
-    pub tracked: u16, // 0 = none, otherwise quest_index + 1
+    /// 0 = 未显式追踪；否则为 `quest_index + 1`。对外统一通过 `tracked_id()` / `set_tracked_id()` 访问。
+    pub tracked: u16,
+    /// 已完成任务位图。
     pub done: Vec<u32>,
+    /// 未完成任务的当前各目标进度（已完成任务的 progress 会被立即清除）。
     pub progress: Vec<QuestProgress>,
-}
-
-impl Default for PlayerQuestState {
-    fn default() -> Self {
-        Self {
-            tracked: 0,
-            done: Vec::new(),
-            progress: Vec::new(),
-        }
-    }
 }
 
 impl PlayerQuestState {
@@ -64,6 +59,38 @@ impl PlayerQuestState {
         }
     }
 
+    /// 规范化追踪任务 id（`canon_id` 统一处理，无追踪时 None）。
+    pub fn tracked_id(&self, quests: &[QuestDef]) -> Option<String> {
+        self.tracked_index()
+            .filter(|&t| t < quests.len())
+            .map(|i| canon_id(quests[i].id))
+    }
+
+    /// 按规范化 id 设置追踪（`None` 或未知 id 清空追踪）。
+    pub fn set_tracked_id(&mut self, quests: &[QuestDef], raw_id: Option<&str>) -> bool {
+        match raw_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => match find_quest(quests, &canon_id(id)) {
+                Some(qi) => self.set_tracked(Some(qi)),
+                None => self.set_tracked(None),
+            },
+            None => self.set_tracked(None),
+        }
+    }
+
+    pub fn done_count(&self, total: usize) -> usize {
+        (0..total).filter(|&qi| self.is_done(qi)).count()
+    }
+
+    /// 已完成任务的规范化 id 列表（按定义顺序）。
+    pub fn completed_ids(&self, quests: &[QuestDef]) -> Vec<String> {
+        quests
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.is_done(*i))
+            .map(|(_, q)| canon_id(q.id))
+            .collect()
+    }
+
     pub fn counts_of(&self, qi: usize) -> Option<&[u32]> {
         self.progress
             .iter()
@@ -71,7 +98,11 @@ impl PlayerQuestState {
             .map(|p| p.counts.as_slice())
     }
 
-    /// 写入某任务各目标的进度（未变化则返回 false，不写附件）。
+    /// 某任务第 `oi` 个目标的当前进度。
+    pub fn current_of(&self, qi: usize, oi: usize) -> u32 {
+        self.counts_of(qi).and_then(|c| c.get(oi).copied()).unwrap_or(0)
+    }
+
     pub fn set_progress(&mut self, qi: usize, counts: Vec<u32>) -> bool {
         if self.is_done(qi) {
             return false;
@@ -89,6 +120,19 @@ impl PlayerQuestState {
             self.progress.insert(pos, QuestProgress { quest: qi as u16, counts });
         }
         true
+    }
+
+    /// 按任务 id 设置进度（不受任务顺序变化影响）。
+    pub fn set_progress_by_id(&mut self, quests: &[QuestDef], raw_id: &str, counts: Vec<u32>) {
+        if let Some(qi) = find_quest(quests, raw_id) {
+            let trimmed: Vec<u32> = quests[qi]
+                .objectives
+                .iter()
+                .enumerate()
+                .map(|(i, o)| counts.get(i).copied().unwrap_or(0).min(o.count))
+                .collect();
+            self.set_progress(qi, trimmed);
+        }
     }
 
     pub fn trim_to(&mut self, quest_total: usize) {
