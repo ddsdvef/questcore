@@ -1,0 +1,14 @@
+{
+  "questcore.setting.hud_shown": "右上角任务 HUD",
+  "questcore.setting.hud_shown.tooltip": "在主界面右上角显示当前追踪任务的标题、进度 x/y 与描述。",
+  "questcore.setting.hud_desc": "HUD 显示任务描述",
+  "questcore.setting.hud_desc.tooltip": "在右上角 HUD 目标进度下方额外显示一行任务描述。",
+  "questcore.setting.big_text": "大字模式（触屏友好）",
+  "questcore.setting.big_text.tooltip": "等比放大任务书界面文字与图标，方便手机触屏阅读。",
+  "questcore.setting.hud_scale": "HUD 缩放",
+  "questcore.setting.hud_scale.tooltip": "调整右上角任务 HUD 的整体缩放比例（0.8–2.0）。",
+  "questcore.msg.tracked": "§a[QuestCore] 已追踪任务：§f%s",
+  "questcore.msg.untracked": "§e[QuestCore] 已取消追踪任务（HUD 将显示第一个进行中的任务）。",
+  "questcore.msg.auto_track": "§b[QuestCore] 自动切换追踪：§f%s",
+  "questcore.msg.reward_hint": "§7奖励已发放到背包/经验值，可打开任务书查看后续目标。"
+}

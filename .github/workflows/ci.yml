@@ -1,0 +1,187 @@
+name: build
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  SUNRISE_BUILD: 814d486a73389a36d02a4e5b1e04e43edd13a439
+  RUST_TOOLCHAIN: 1.99.1
+
+jobs:
+  selfcheck:
+    name: 自检（JSON / 生成表同步 / Rust 静态 lint）
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 任务 JSON 与生成表同步校验
+        run: |
+          python3 tools/gen_quests_rs.py --check
+          python3 - <<'EOF'
+          import json, pathlib
+          for lang in ["zh_cn", "en_us"]:
+              p = pathlib.Path(f"assets/questcore/lang/{lang}.json")
+              data = json.loads(p.read_text(encoding="utf-8"))
+              assert isinstance(data, dict) and data, f"{p} empty"
+          print("lang json ok")
+          EOF
+
+      - name: Rust 静态 lint
+        run: python3 tools/lint_rs.py src
+
+  build:
+    name: 编译校验 + 单测 + 打包 .smod
+    needs: selfcheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    outputs:
+      result: ${{ steps.summary.outputs.result }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Rust ${{ env.RUST_TOOLCHAIN }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install "${RUST_TOOLCHAIN}" --profile minimal
+          rustup default "${RUST_TOOLCHAIN}"
+          rustc -V
+
+      - name: 缓存 cargo-sunrise-mod
+        id: csm
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-sunrise-mod
+          key: csm-${{ runner.os }}-${{ env.SUNRISE_BUILD }}
+
+      - name: 安装 cargo-sunrise-mod（缓存命中则跳过）
+        if: steps.csm.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          url="https://github.com/sunrise-org/sunrise/releases/download/sdk-${SUNRISE_BUILD}/tool-x86_64-unknown-linux-gnu.tar.xz"
+          mkdir -p /tmp/csm
+          curl -fsSL --retry 4 --retry-delay 3 "$url" -o /tmp/csm/tool.tar.xz
+          tar -xJf /tmp/csm/tool.tar.xz -C /tmp/csm
+          install -Dm755 /tmp/csm/cargo-sunrise-mod "$HOME/.cargo/bin/cargo-sunrise-mod"
+
+      - name: 缓存 SDK 与预编译 slices
+        uses: actions/cache@v4
+        with:
+          path: |
+            .sunrise/sdk
+            ~/.cache/sunrise-mod
+          key: sunrise-${{ runner.os }}-${{ env.SUNRISE_BUILD }}
+
+      - name: 缓存 cargo 依赖与构建目录
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ env.SUNRISE_BUILD }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'sunrise-mod.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ env.SUNRISE_BUILD }}-
+
+      - name: cargo sunrise-mod check
+        id: check
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          rc=0
+          cargo sunrise-mod check 2>&1 | tee check.log || rc=$?
+          exit $rc
+
+      - name: cargo test --lib
+        id: test
+        if: steps.check.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          rc=0
+          cargo test --lib 2>&1 | tee test.log || rc=$?
+          exit $rc
+
+      - name: cargo sunrise-mod build（打 .smod）
+        id: build
+        if: steps.check.outcome == 'success' && steps.test.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          rc=0
+          cargo sunrise-mod build 2>&1 | tee build.log || rc=$?
+          exit $rc
+
+      - name: 汇总
+        id: summary
+        if: always()
+        shell: bash
+        run: |
+          set -uo pipefail
+          {
+            echo "### QuestCore 编译结果"
+            echo "| 步骤 | 结果 |"
+            echo "| --- | --- |"
+            echo "| check | ${{ steps.check.outcome }} |"
+            echo "| test --lib | ${{ steps.test.outcome }} |"
+            echo "| build | ${{ steps.build.outcome }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          fail=0
+          for pair in "check:check.log:${{ steps.check.outcome }}" \
+                      "test:test.log:${{ steps.test.outcome }}" \
+                      "build:build.log:${{ steps.build.outcome }}"; do
+            name="${pair%%:*}"; rest="${pair#*:}"; file="${rest%%:*}"; result="${rest##*:}"
+            if [ "$result" = "failure" ]; then
+              fail=1
+              [ -f "$file" ] || echo "（$file 不存在）" > "$file"
+              {
+                echo "#### ❌ $name 失败（末尾 80 行）"
+                echo '```'
+                grep -v '^[[:space:]]*$' "$file" | tail -n 80
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          echo "result=$fail" >> "$GITHUB_OUTPUT"
+
+      - name: 上传 questcore-build artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: questcore-build
+          path: |
+            target/sunrise-mod/*.smod
+            Cargo.lock
+            check.log
+            test.log
+            build.log
+          if-no-files-found: warn
+          retention-days: 30
+
+  gate:
+    name: 结果闸门
+    needs: build
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: 任一失败则标红
+        run: |
+          set -euo pipefail
+          if [ "${{ needs.build.outputs.result }}" != "0" ]; then
+            exit 1
+          fi

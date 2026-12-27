@@ -1,0 +1,13 @@
+id = "questcore"
+name = "任务核心 QuestCore"
+version = "0.1.0"
+description = "通用任务指示模组：JSON 定义任务、引擎与内容分离，附件持久化+死亡保留+客户端同步，右上角 HUD、触屏任务书、前置解锁与奖励发放。"
+authors = ["ddsdvef"]
+license = "MIT"
+api = "0.2"
+side = "both"
+capabilities = ["registries"]
+
+[native]
+game = "26.3"
+sunrise = "814d486a73389a36d02a4e5b1e04e43edd13a439"
