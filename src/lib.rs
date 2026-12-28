@@ -17,6 +17,7 @@ mod quests_gen;
 mod screen;
 mod state;
 mod tree;
+mod ui_logic;
 
 #[cfg(test)]
 mod tests;
@@ -116,14 +117,10 @@ pub(crate) fn big_text_enabled(host: &dyn Host) -> bool {
 }
 
 pub(crate) fn hud_collapsed_setting(host: &dyn Host) -> bool {
-    // 若 `set_setting` 在渲染只读 Host 上读到旧值，以客户端每 tick 缓存为准
-    let from_setting = setting_bool(&SET_HUD_COLLAPSED, host, false);
-    let cached = HUD_COLLAPSED_CACHE.load(Ordering::Relaxed);
-    if from_setting != cached {
-        // 设置读取成功即采用设置值（set_setting 已同步持久化并更新 Options）
-        return from_setting;
-    }
-    cached
+    // 设置读取成功时以落盘设置值（Options 里读到的）为准，读取失败才回落客户端缓存。
+    // 结果：重启后哪怕缓存还是默认 false，只要设置存着 true 就是折叠态（重启保持）。
+    let from_setting = SET_HUD_COLLAPSED.get().and_then(|k| host.setting_bool(*k).ok());
+    ui_logic::resolve_hud_collapsed(from_setting, HUD_COLLAPSED_CACHE.load(Ordering::Relaxed))
 }
 
 fn set_hud_collapsed_client(host: &mut dyn ClientHost, want: bool) {
@@ -135,7 +132,7 @@ fn set_hud_collapsed_client(host: &mut dyn ClientHost, want: bool) {
 
 fn toggle_hud_collapsed_client(host: &mut dyn ClientHost) -> bool {
     let cur = hud_collapsed_setting(host);
-    let next = !cur;
+    let next = ui_logic::next_hud_collapsed(cur, ui_logic::HudAction::Toggle);
     set_hud_collapsed_client(host, next);
     next
 }
@@ -476,22 +473,17 @@ fn err_text(msg: impl Into<String>) -> Box<Text> {
 }
 
 fn apply_hud_action(host: &mut dyn ClientHost, action: &str) -> Option<i32> {
-    let act = action.trim().to_ascii_lowercase();
-    match act.as_str() {
-        "collapse" | "fold" | "1" => set_hud_collapsed_client(host, true),
-        "expand" | "open" | "0" => set_hud_collapsed_client(host, false),
-        "toggle" | "" => {
-            let next = toggle_hud_collapsed_client(host);
-            let msg = if next { "已折叠任务 HUD（再按 H 或 /qc hud expand 展开）" } else { "已展开任务 HUD" };
-            let _ = host.chat_line(Text::literal(format!("§b[QuestCore] {msg}")));
-            return Some(1);
-        }
-        _ => {
-            let _ = host.chat_line(Text::literal("§e用法: /qc hud collapse | expand | toggle"));
-            return None;
-        }
-    }
-    let msg = if hud_collapsed_setting(host) { "已折叠任务 HUD" } else { "已展开任务 HUD" };
+    let Some(act) = ui_logic::parse_hud_action(action) else {
+        let _ = host.chat_line(Text::literal("§e用法: /qc hud collapse | expand | toggle"));
+        return None;
+    };
+    let want = ui_logic::next_hud_collapsed(hud_collapsed_setting(host), act);
+    set_hud_collapsed_client(host, want);
+    let msg = if want {
+        "已折叠任务 HUD（按 H、点触控 H 键或 /qc hud expand 展开）"
+    } else {
+        "已展开任务 HUD"
+    };
     let _ = host.chat_line(Text::literal(format!("§b[QuestCore] {msg}")));
     Some(1)
 }
@@ -631,7 +623,7 @@ impl Hooks for QuestCore {
                 &SET_HUD_SCALE,
             ),
             (
-                SettingSpec::range("hud_y_offset", "questcore.setting.hud_y_offset", 0.0, 160.0, 2.0, 52.0)
+                SettingSpec::range("hud_y_offset", "questcore.setting.hud_y_offset", 0.0, 160.0, 2.0, 0.0)
                     .tooltip("questcore.setting.hud_y_offset.tooltip"),
                 &SET_HUD_Y_OFFSET,
             ),
@@ -838,7 +830,7 @@ impl Hooks for QuestCore {
         let st = ui_state_snapshot();
         let show_desc = setting_bool(&SET_HUD_DESC, host, true);
         let scale = (setting_f64(&SET_HUD_SCALE, host, 1.0) as f32).clamp(0.8, 2.0);
-        let y_offset = (setting_f64(&SET_HUD_Y_OFFSET, host, 52.0) as f32).clamp(0.0, 160.0);
+        let y_offset = (setting_f64(&SET_HUD_Y_OFFSET, host, 0.0) as f32).clamp(0.0, 160.0);
         screen::draw_hud(host, &mut *event.draw, st.as_ref(), show_desc, scale, y_offset);
     }
 

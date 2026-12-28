@@ -10,7 +10,7 @@
   "questcore.setting.hud_scale": "HUD scale",
   "questcore.setting.hud_scale.tooltip": "Overall scale of the top-right quest HUD (0.8-2.0).",
   "questcore.setting.hud_y_offset": "HUD top offset",
-  "questcore.setting.hud_y_offset.tooltip": "Vertical offset from the top of the screen (0-160, default 52) to avoid touch overlays.",
+  "questcore.setting.hud_y_offset.tooltip": "Vertical offset from the top of the screen (0-160, default 0 = flush to the top-right). Raise it if it overlaps a touch control such as the K button overlay.",
   "questcore.key.category": "QuestCore",
   "questcore.key.open_book": "Open / close quest book",
   "questcore.key.toggle_hud": "Collapse / expand quest HUD",

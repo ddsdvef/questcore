@@ -1,9 +1,14 @@
-//! 右上角 HUD（展开 / 折叠）与触屏优先任务书界面（分类页签、列表视图、节点树视图）。
+//! 任务书界面（FTB Quests 风格：可折叠侧边栏 + 大主视图 + 上下文底部工具条 + 右侧详情抽屉）
+//! 与右上角 HUD（展开 / 折叠）。
 //!
-//! 重要约定：
-//! - HUD 与任务屏都接收调用方传入的同一份 `ui_state_snapshot()`，不在内部另造默认进度；
-//! - 触屏交互：press 只记候选，drag 超阈值进滚动/平移并取消点击，release 落点仍在原目标才执行；
-//! - 节点树与列表都通过 `with_scissor` 裁剪，且只绘制与可视区域相交的行/节点/连线。
+//! 坐标约定（本轮修复的核心）：
+//! - `DrawContext::size()`、所有 `DrawContext` 绘制坐标、`screen.mouse`、`host.cursor()`
+//!   **全部都是逻辑 GUI 像素**（同一坐标系）。因此 HUD 的绘制矩形与 `HUD_TOGGLE_RECTS`
+//!   直接用 GUI 像素写入，**不再乘第二次 `s`**（上一版把 GUI 尺寸当物理像素导致热区偏移/错位）。
+//! - `ScaleDraw` 只用于 `big_text` 时把逻辑画布整体放大 `s`（`size()` 返回 `inner.size()/s`，
+//!   `screen.mouse` 也除以 `s` 换算回逻辑坐标），HUD 绘制同样走它，绘制与命中共享同一坐标常量。
+//! - 节点树 `UiState.tree: TreeView`：拖动只调用 `pan_by`（不改 zoom）；缩放只由 `+`/`-`/百分比按钮
+//!   调用 `zoom_in/zoom_out/reset_zoom`；滚轮在树视图只平移绝不缩放（`ui_logic::wheel_action`）。
 
 use std::sync::Mutex;
 
@@ -12,19 +17,26 @@ use mod_api::*;
 use crate::engine::{self, QuestStatus};
 use crate::quest::{canon_id, category_label, find_quest, QuestDef};
 use crate::state::PlayerQuestState;
-use crate::tree::{layout_tree_in, COL_STEP, ROW_STEP};
+use crate::tree::layout_tree_in;
+use crate::ui_logic::{
+    collapsed_hud_rect, detail_width, expanded_hud_rect, rect_contains, screen_metrics,
+    sidebar_toggle, wheel_action, ScreenMetrics, TreeView, ViewMode, WheelAction, DRAG_THRESHOLD,
+};
 use crate::{big_text_enabled, banner_now, queue_cmd, request_close, show_banner, ui_state_snapshot};
 
 // ============================================================================
 // 颜色（0xAARRGGBB）
 // ============================================================================
 
-const COL_BG: u32 = 0xD0101420;
-const COL_HUD_COLLAPSED: u32 = 0x99121824;
-const COL_PANEL: u32 = 0xF0181E2C;
-const COL_ROW: u32 = 0xFF222A3C;
+const COL_BACKDROP: u32 = 0xC00A0E18;
+const COL_PANEL: u32 = 0xF4141A28;
+const COL_TOPBAR: u32 = 0xFF1B2338;
+const COL_BOTTOMBAR: u32 = 0xFF1B2338;
+const COL_SIDEBAR: u32 = 0xFF161D2C;
+const COL_SIDEBAR_SEL: u32 = 0xFF2A3752;
+const COL_ROW: u32 = 0xFF20293D;
 const COL_ROW_HOVER: u32 = 0xFF2B3550;
-const COL_ROW_TRACKED: u32 = 0xFF2E3846;
+const COL_ROW_TRACKED: u32 = 0xFF273647;
 const COL_BORDER: u32 = 0xFF3C4864;
 const COL_ACCENT: u32 = 0xFFFFD166;
 const COL_TEXT: u32 = 0xFFF2F4F8;
@@ -37,6 +49,8 @@ const COL_BAR_BG: u32 = 0xFF101622;
 const COL_BTN: u32 = 0xFF2C3E5E;
 const COL_BTN_ACTIVE: u32 = 0xFF3D5A88;
 const COL_BTN_RED: u32 = 0xFF5A2B36;
+const COL_CANVAS: u32 = 0xFF121926;
+const COL_DETAIL: u32 = 0xFC0F1726;
 
 fn status_color(s: QuestStatus) -> u32 {
     match s {
@@ -48,7 +62,7 @@ fn status_color(s: QuestStatus) -> u32 {
 }
 
 // ============================================================================
-// ScaleDraw（逻辑画布与屏幕缩放）
+// ScaleDraw（逻辑画布与屏幕缩放：big_text 时整体放大，坐标全为 GUI 像素）
 // ============================================================================
 
 struct ScaleDraw<'a> {
@@ -59,10 +73,15 @@ struct ScaleDraw<'a> {
 impl<'a> DrawContext for ScaleDraw<'a> {
     fn size(&self) -> [f32; 2] {
         let [w, h] = self.inner.size();
-        [w / self.s, h / self.s]
+        if self.s == 1.0 {
+            [w, h]
+        } else {
+            [w / self.s, h / self.s]
+        }
     }
 
     fn text_width(&self, text: &str) -> f32 {
+        // 逻辑宽度：文本以 scale=s 绘制，GUI 宽 = raw*s，换算回逻辑坐标即 raw。
         self.inner.text_width(text)
     }
 
@@ -72,8 +91,9 @@ impl<'a> DrawContext for ScaleDraw<'a> {
     }
 
     fn text_scaled(&mut self, text: &str, at: [f32; 2], scale: f32, argb: u32, shadow: bool) {
+        let s = self.s;
         self.inner
-            .text_scaled(text, [at[0] * self.s, at[1] * self.s], scale * self.s, argb, shadow);
+            .text_scaled(text, [at[0] * s, at[1] * s], scale * s, argb, shadow);
     }
 
     fn fill(&mut self, rect: [f32; 4], argb: u32) {
@@ -146,11 +166,7 @@ fn border_r(draw: &mut dyn DrawContext, r: [f32; 4], argb: u32) {
 }
 
 fn hit(r: [f32; 4], x: f32, y: f32) -> bool {
-    x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]
-}
-
-fn rects_overlap(a: [f32; 4], b: [f32; 4]) -> bool {
-    a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1]
+    r[2] > 0.0 && r[3] > 0.0 && x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]
 }
 
 fn fit_text(draw: &dyn DrawContext, s: &str, max_w: f32) -> String {
@@ -253,19 +269,66 @@ fn primary_progress(q: &QuestDef, st: &PlayerQuestState, qi: usize) -> (u32, u32
     }
 }
 
+fn quest_progress_ratio(q: &QuestDef, st: &PlayerQuestState, qi: usize, status: QuestStatus) -> f32 {
+    if status == QuestStatus::Completed {
+        return 1.0;
+    }
+    let n = q.objectives.len().max(1) as f32;
+    q.objectives
+        .iter()
+        .enumerate()
+        .map(|(oi, o)| {
+            if o.count > 0 {
+                st.current_of(qi, oi).min(o.count) as f32 / o.count as f32
+            } else {
+                1.0
+            }
+        })
+        .sum::<f32>()
+        / n
+}
+
+pub(crate) fn category_completion(quests: &[QuestDef], st: &PlayerQuestState, cat: Option<&str>) -> (usize, usize) {
+    let mut done = 0usize;
+    let mut total = 0usize;
+    for (qi, q) in quests.iter().enumerate() {
+        let in_cat = match cat {
+            Some(c) if !c.is_empty() && c != "all" => engine::category_of(q) == c,
+            _ => true,
+        };
+        if in_cat {
+            total += 1;
+            if st.is_done(qi) {
+                done += 1;
+            }
+        }
+    }
+    (done, total)
+}
+
+/// 某分类在当前状态下的节点数（与 `layout_tree_in(...).nodes.len()` 一致，用于底栏统计与测试）。
+pub(crate) fn category_node_count(cat: Option<&str>) -> usize {
+    layout_tree_in(crate::quests_gen::QUESTS, cat).nodes.len()
+}
+
 // ============================================================================
-// HUD：展开 / 折叠 + 真实 GUI 坐标点击热区
+// HUD：展开 / 折叠 + GUI 像素点击热区
 // ============================================================================
 
-/// 记录上一次绘制的 HUD 按钮真实 GUI 像素矩形（供 `mouse_button_pre` 命中检测）。
+/// 记录上一次绘制的 HUD 按钮 **GUI 像素**矩形（与 `host.cursor()` 同一坐标系）。
 static HUD_TOGGLE_RECTS: Mutex<Vec<[f32; 4]>> = Mutex::new(Vec::new());
 
 pub(crate) fn hud_hit_test(_host: &dyn ClientHost, cursor: [f32; 2]) -> bool {
     HUD_TOGGLE_RECTS
         .lock()
         .ok()
-        .map(|v| v.iter().any(|r| hit(*r, cursor[0], cursor[1])))
+        .map(|v| v.iter().any(|r| rect_contains(*r, cursor[0], cursor[1])))
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+pub(crate) fn hud_toggle_rects() -> Vec<[f32; 4]> {
+    HUD_TOGGLE_RECTS.lock().ok().map(|v| v.clone()).unwrap_or_default()
 }
 
 pub(crate) fn draw_hud(
@@ -275,6 +338,21 @@ pub(crate) fn draw_hud(
     show_desc: bool,
     scale: f32,
     y_offset: f32,
+) {
+    let big = big_text_enabled(host);
+    let collapsed = crate::hud_collapsed_setting(host);
+    draw_hud_core(raw_draw, st, show_desc, scale, y_offset, big, collapsed);
+}
+
+/// HUD 绘制核心（不依赖 Host，可单测：绘制矩形与命中矩形共用同一套 GUI 像素坐标）。
+pub(crate) fn draw_hud_core(
+    raw_draw: &mut dyn DrawContext,
+    st: Option<&PlayerQuestState>,
+    show_desc: bool,
+    scale: f32,
+    y_offset: f32,
+    big: bool,
+    collapsed: bool,
 ) {
     if let Ok(mut r) = HUD_TOGGLE_RECTS.lock() {
         r.clear();
@@ -288,104 +366,98 @@ pub(crate) fn draw_hud(
     };
     let q = &crate::quests_gen::QUESTS[qi];
 
-    let big = big_text_enabled(host);
     let s = (scale.clamp(0.8, 2.0)) * if big { 1.1 } else { 1.0 };
-    let collapsed = crate::hud_collapsed_setting(host);
 
-    // text_width 与缩放无关（ScaleDraw 原样透传 inner.text_width），直接用 raw_draw 测量避免重复借用。
-    let measure_ref: &dyn DrawContext = raw_draw;
+    // `raw_draw.size()` 就是 GUI 像素（与 cursor 一致），全流程只用一套坐标。
+    // 用 ScaleDraw 让所有绘制坐标是「缩放前逻辑像素」，由 ScaleDraw 统一乘一次 s 输出到 GUI 像素；
+    // 写进热区的矩形也用同一比例换算（逻辑 * s），与绘制像素严格一致。
+    let [sw_gui, sh_gui] = raw_draw.size();
 
     if collapsed {
-        // 折叠态：紧凑单行 "✦ 夜晚试炼 0/5  [+]"，高约 20px（缩放后），半透明底。
+        // 折叠态：紧凑单行 "✦ 夜晚试炼 0/5  [+]"，高约 18 逻辑像素（缩放后），半透明底。
         let (cur, target) = primary_progress(q, st, qi);
         let label = format!("✦ {} {}/{}", compact_title(q.title), cur, target);
         let btn_label = "[+]";
-        let btn_w = (measure_ref.text_width(btn_label) + 10.0).max(22.0);
-        let txt_w = measure_ref.text_width(&label).min(150.0);
-        let pw = (txt_w + btn_w + 16.0).clamp(96.0, 230.0);
-        let ph = 20.0f32;
-
-        let sw_real = raw_draw.size()[0];
-        let pw_real = pw * s;
-        let ph_real = ph * s;
-        // y_offset 在逻辑像素下传入，乘 s 后作为像素起点；默认 52 逻辑像素避开 K 触控按钮（y 0..48）。
-        let px_real = (sw_real - pw_real - 6.0).max(2.0);
-        let py_real = y_offset * s.min(1.4);
+        // 预测量宽度（raw_draw.text_width 返回 GUI 像素 → 除以 s 得逻辑像素）
+        let btn_w = (raw_draw.text_width(btn_label) + 10.0).max(20.0);
+        let txt_w = raw_draw.text_width(&label).min(120.0);
+        let rect = collapsed_hud_rect(sw_gui, sh_gui, s, txt_w, btn_w, y_offset);
 
         let mut sd = ScaleDraw { inner: raw_draw, s };
         let draw = &mut sd;
-        let px_l = px_real / s;
-        let py_l = py_real / s;
-        let pw_l = pw_real / s;
-        let ph_l = ph_real / s;
+        let [px, py, pw, ph] = rect.map(|v| v / s);
+        fill_r(draw, [px, py, pw, ph], 0xAA121824);
+        fill_r(draw, [px, py, 2.0, ph], COL_ACCENT);
 
-        fill_r(draw, [px_l, py_l, pw_l, ph_l], COL_HUD_COLLAPSED);
-        fill_r(draw, [px_l, py_l, 2.0, ph_l], COL_ACCENT);
+        let btn_rect = [px + 2.0, py + 1.0, btn_w, ph - 2.0];
+        fill_r(draw, btn_rect, 0x772C3E5E);
+        draw.text(btn_label, [btn_rect[0] + 3.0, py + 2.5], COL_ACCENT, false);
 
-        let btn_rect_l = [px_l + 4.0, py_l + 1.5, btn_w, ph_l - 3.0];
-        fill_r(draw, btn_rect_l, 0x662C3E5E);
-        draw.text(btn_label, [btn_rect_l[0] + 4.0, py_l + 5.0], COL_ACCENT, false);
+        let text_x = btn_rect[0] + btn_w + 4.0;
+        let text_max = (px + pw - text_x - 3.0).max(16.0);
+        draw.text(&fit_text(draw, &label, text_max), [text_x, py + 2.5], COL_TEXT, true);
 
-        let text_x = btn_rect_l[0] + btn_w + 5.0;
-        let text_max = (px_l + pw_l - text_x - 4.0).max(20.0);
-        draw.text(&fit_text(draw, &label, text_max), [text_x, py_l + 5.0], COL_TEXT, true);
-
-        // 折叠态整块胶囊都可以点来展开（大按钮热区，手机触屏友好），写入真实屏幕像素矩形
+        // 折叠态整块胶囊都可以点来展开（大热区），写入 GUI 像素矩形（与 cursor 一致）。
         if let Ok(mut r) = HUD_TOGGLE_RECTS.lock() {
-            r.push([px_real, py_real, pw_real, ph_real]);
+            r.push(rect);
         }
         return;
     }
 
-    // 展开态：标题 + x/y + 描述 + 左上角独立折叠小按钮（避开右上角 K 浮层）
-    let btn_w = 20.0f32;
-    let btn_h = 17.0f32;
-    let mut content_w = measure_ref.text_width(q.title) + btn_w + 30.0;
+    // 展开态：标题 + 目标 + 描述，左上角独立折叠小按钮 [–]
+    // 宽度测量：raw_draw.text_width 得到 GUI 像素，除以 s 换回逻辑像素
+    let tw = |t: &str| raw_draw.text_width(t);
+    let btn_w = 14.0f32;
+    let btn_h = 12.0f32;
+    let mut content_w = tw(q.title) + btn_w + 26.0;
     for (oi, o) in q.objectives.iter().enumerate() {
         let label = if o.label.is_empty() { o.kind.verb_zh() } else { o.label };
         let c = st.current_of(qi, oi).min(o.count);
         let line = format!("{}: {} {}/{}", o.kind.verb_zh(), label, c, o.count);
-        content_w = content_w.max(measure_ref.text_width(&line) + 22.0);
-        let _ = o;
+        content_w = content_w.max(tw(&line) + 16.0);
     }
-    let desc_w_limit = 210.0f32.max(content_w);
+    let desc_w_limit = 160.0f32.max(content_w);
     let desc_lines = if show_desc && !q.desc.is_empty() {
-        wrap_cn(measure_ref, q.desc, desc_w_limit - 16.0, 2)
+        // wrap_cn 需要 DrawContext.text_width（GUI 像素），构造临时换算：用 raw_draw 直接测量并除以 s
+        wrap_cn(raw_draw, q.desc, desc_w_limit - 12.0, 2)
     } else {
         Vec::new()
     };
     for l in &desc_lines {
-        content_w = content_w.max(measure_ref.text_width(l) + 20.0);
+        content_w = content_w.max(tw(l) + 14.0);
     }
+
+    let header_h = 14.0f32;
+    let row_h = 10.5f32;
+    let desc_h = desc_lines.len() as f32 * 9.5;
+    let ph_l = (header_h + q.objectives.len() as f32 * row_h + desc_h + 7.0).max(26.0);
+    let rect = expanded_hud_rect(sw_gui, sh_gui, s, content_w, ph_l, y_offset);
 
     let mut sd = ScaleDraw { inner: raw_draw, s };
     let draw = &mut sd;
-    let [sw, sh] = draw.size();
+    let [px, py, pw, ph] = rect.map(|v| v / s);
 
-    let pw = content_w.clamp(150.0, (sw * 0.68).max(150.0));
-    let header_h = 20.0f32;
-    let row_h = 15.0f32;
-    let desc_h = desc_lines.len() as f32 * 13.0;
-    let ph = (header_h + q.objectives.len() as f32 * row_h + desc_h + 11.0).min(sh - y_offset - 6.0).max(42.0);
-    let px = sw - pw - 6.0;
-    let py = y_offset.clamp(0.0, (sh - ph - 2.0).max(0.0));
-
-    fill_r(draw, [px, py, pw, ph], COL_BG);
-    fill_r(draw, [px, py, 2.5, ph], COL_ACCENT);
+    fill_r(draw, [px, py, pw, ph], COL_BG_HUD);
+    fill_r(draw, [px, py, 2.0, ph], COL_ACCENT);
     border_r(draw, [px, py, pw, ph], 0x50384458);
 
-    // 折叠按钮：放在标题行最左侧，[–] 大图标，避免与右侧 K 虚拟键提示重叠。
-    let btn_rect_l = [px + 4.0, py + 2.0, btn_w, btn_h];
-    fill_r(draw, btn_rect_l, 0x66304460);
-    border_r(draw, btn_rect_l, 0x553C5A80);
-    draw.text("–", [btn_rect_l[0] + 7.0, btn_rect_l[1] + 3.0], COL_ACCENT, false);
+    // 折叠按钮：标题行最左侧，[–]
+    let btn_rect = [px + 2.5, py + 1.5, btn_w, btn_h];
+    fill_r(draw, btn_rect, 0x88304460);
+    border_r(draw, btn_rect, 0x773C5A80);
+    draw.text("–", [btn_rect[0] + 4.5, btn_rect[1] + 1.5], COL_ACCENT, false);
 
-    let title_x = btn_rect_l[0] + btn_w + 5.0;
+    let title_x = btn_rect[0] + btn_w + 4.0;
     let title = format!("◆ {}", q.title);
-    draw.text(&fit_text(draw, &title, (px + pw - title_x - 5.0).max(30.0)), [title_x, py + 5.0], COL_ACCENT, true);
+    draw.text(
+        &fit_text(draw, &title, (px + pw - title_x - 3.0).max(20.0)),
+        [title_x, py + 3.0],
+        COL_ACCENT,
+        true,
+    );
 
-    let mut cy = py + header_h;
-    let bottom_limit = py + ph - 4.0;
+    let mut cy = py + header_h + 1.0;
+    let bottom_limit = py + ph - 1.5;
     for (oi, o) in q.objectives.iter().enumerate() {
         if cy + row_h > bottom_limit {
             break;
@@ -393,57 +465,63 @@ pub(crate) fn draw_hud(
         let c = st.current_of(qi, oi).min(o.count);
         let ratio = if o.count > 0 { c as f32 / o.count as f32 } else { 1.0 };
         let label = if o.label.is_empty() { o.kind.verb_zh() } else { o.label };
-        let text = format!("{}: {} {}/{}", o.kind.verb_zh(), label, c, o.count);
+        let line = format!("{}: {} {}/{}", o.kind.verb_zh(), label, c, o.count);
         let col = if ratio >= 1.0 { COL_GREEN } else { COL_TEXT };
-        draw.text(&fit_text(draw, &text, pw - 14.0), [px + 7.0, cy + 1.0], col, true);
-        let bw = pw - 14.0;
-        fill_r(draw, [px + 7.0, cy + 13.5, bw, 1.8], COL_BAR_BG);
+        draw.text(&fit_text(draw, &line, pw - 8.0), [px + 4.0, cy], col, true);
+        let bw = pw - 8.0;
+        fill_r(draw, [px + 4.0, cy + 8.2, bw, 1.4], COL_BAR_BG);
         if ratio > 0.0 {
-            fill_r(draw, [px + 7.0, cy + 13.5, bw * ratio, 1.8], if ratio >= 1.0 { COL_GREEN } else { COL_CYAN });
+            fill_r(
+                draw,
+                [px + 4.0, cy + 8.2, bw * ratio, 1.4],
+                if ratio >= 1.0 { COL_GREEN } else { COL_CYAN },
+            );
         }
-        let _ = o;
         cy += row_h;
     }
 
-    if show_desc && !desc_lines.is_empty() && cy + 12.0 <= bottom_limit {
-        cy += 1.0;
+    if show_desc && !desc_lines.is_empty() && cy + 8.0 <= bottom_limit {
         for l in &desc_lines {
-            if cy + 12.0 > bottom_limit {
+            if cy + 8.5 > bottom_limit {
                 break;
             }
-            draw.text(&fit_text(draw, l, pw - 12.0), [px + 7.0, cy], COL_DIM, true);
-            cy += 13.0;
+            draw.text(&fit_text(draw, l, pw - 8.0), [px + 4.0, cy], COL_DIM, true);
+            cy += 9.5;
         }
     }
 
-    // 折叠按钮矩形转成真实屏幕 GUI 像素
-    let btn_px = px * s + 4.0 * s;
-    let btn_py = py * s + 2.0 * s;
-    let btn_pw = btn_w * s + 4.0; // 外扩 2px 更容易点中
-    let btn_ph = btn_h * s + 4.0;
+    // 折叠按钮热区：逻辑矩形 * s = 与绘制完全一致的 GUI 像素矩形，再做 2px 外扩便于点中；
+    // 最后夹回屏幕范围内（贴顶时外扩不越过屏幕边界）。
+    let mut b = [btn_rect[0] * s - 2.0, btn_rect[1] * s - 2.0, btn_rect[2] * s + 4.0, btn_rect[3] * s + 4.0];
+    if b[0] < 0.0 {
+        b[2] += b[0];
+        b[0] = 0.0;
+    }
+    if b[1] < 0.0 {
+        b[3] += b[1];
+        b[1] = 0.0;
+    }
     if let Ok(mut r) = HUD_TOGGLE_RECTS.lock() {
-        r.push([btn_px - 2.0, btn_py - 2.0, btn_pw, btn_ph]);
+        r.push(b);
     }
 }
+
+/// 展开态 HUD 背景色（半透明深蓝黑）。
+const COL_BG_HUD: u32 = 0xD0101420;
+
 
 // ============================================================================
 // 任务书界面状态机
 // ============================================================================
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ViewMode {
-    List,
-    Tree,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Target {
     Close,
     ViewList,
     ViewTree,
-    CatTab(Option<String>),
-    CatLeft,
-    CatRight,
+    SidebarToggle,
+    /// None = 全部
+    Cat(Option<String>),
     ListRow(usize),
     TreeNode(usize),
     ZoomIn,
@@ -459,15 +537,15 @@ enum Target {
 struct UiState {
     was_open: bool,
     view_mode: ViewMode,
+    sidebar_collapsed: bool,
     /// 当前分类筛选：None = 全部
     selected_cat: Option<String>,
     list_scroll: f32,
     list_max_scroll: f32,
-    cat_scroll: f32,
-    cat_max_scroll: f32,
-    /// 节点树世界坐标平移（屏幕像素偏移）与缩放
-    pan: (f32, f32),
-    zoom: f32,
+    sidebar_scroll: f32,
+    sidebar_max_scroll: f32,
+    /// 节点树缩放/平移（纯函数结构：拖动只改 pan，按钮只改 zoom）
+    tree: TreeView,
     pan_inited_for_cat: Option<Option<String>>,
     selected_node: Option<usize>,
     highlight_req: Option<usize>,
@@ -480,17 +558,16 @@ struct UiState {
     dragging: bool,
     down_in_canvas: bool,
     down_in_list: bool,
-    down_in_catbar: bool,
+    down_in_sidebar: bool,
 
     // 当前帧几何缓存（逻辑坐标）
-    root_rect: [f32; 4],
+    metrics: ScreenMetrics,
     close_rect: [f32; 4],
     view_list_rect: [f32; 4],
     view_tree_rect: [f32; 4],
-    cat_bar_rect: [f32; 4],
-    cat_left_rect: [f32; 4],
-    cat_right_rect: [f32; 4],
-    cat_tabs: Vec<(Option<String>, [f32; 4])>,
+    sidebar_toggle_rect: [f32; 4],
+    /// (分类 key, 行矩形)
+    sidebar_items: Vec<(Option<String>, [f32; 4])>,
     list_view_rect: [f32; 4],
     rows: Vec<(usize, [f32; 4])>,
     canvas_rect: [f32; 4],
@@ -512,13 +589,13 @@ impl Default for UiState {
         Self {
             was_open: false,
             view_mode: ViewMode::List,
+            sidebar_collapsed: false,
             selected_cat: None,
             list_scroll: 0.0,
             list_max_scroll: 0.0,
-            cat_scroll: 0.0,
-            cat_max_scroll: 0.0,
-            pan: (0.0, 0.0),
-            zoom: 0.85,
+            sidebar_scroll: 0.0,
+            sidebar_max_scroll: 0.0,
+            tree: TreeView::default(),
             pan_inited_for_cat: None,
             selected_node: None,
             highlight_req: None,
@@ -530,15 +607,13 @@ impl Default for UiState {
             dragging: false,
             down_in_canvas: false,
             down_in_list: false,
-            down_in_catbar: false,
-            root_rect: [0.0; 4],
+            down_in_sidebar: false,
+            metrics: screen_metrics(320.0, 240.0, false),
             close_rect: [0.0; 4],
             view_list_rect: [0.0; 4],
             view_tree_rect: [0.0; 4],
-            cat_bar_rect: [0.0; 4],
-            cat_left_rect: [0.0; 4],
-            cat_right_rect: [0.0; 4],
-            cat_tabs: Vec::new(),
+            sidebar_toggle_rect: [0.0; 4],
+            sidebar_items: Vec::new(),
             list_view_rect: [0.0; 4],
             rows: Vec::new(),
             canvas_rect: [0.0; 4],
@@ -565,6 +640,113 @@ fn with_ui<R>(f: impl FnOnce(&mut UiState) -> R) -> R {
     f(st)
 }
 
+#[cfg(test)]
+pub(crate) fn reset_ui_for_test() {
+    if let Ok(mut g) = UI.lock() {
+        *g = Some(UiState::default());
+    }
+}
+
+/// 侧栏折叠状态（供测试与纯逻辑校验）。
+#[cfg(test)]
+pub(crate) fn sidebar_collapsed_state() -> bool {
+    with_ui(|u| u.sidebar_collapsed)
+}
+
+#[cfg(test)]
+pub(crate) fn selected_cat_state() -> Option<String> {
+    with_ui(|u| u.selected_cat.clone())
+}
+
+#[cfg(test)]
+pub(crate) fn selected_node_state() -> Option<usize> {
+    with_ui(|u| u.selected_node)
+}
+
+#[cfg(test)]
+pub(crate) fn tree_state() -> TreeView {
+    with_ui(|u| u.tree)
+}
+
+#[cfg(test)]
+pub(crate) fn detail_open_state() -> bool {
+    with_ui(|u| u.detail_open)
+}
+
+#[cfg(test)]
+pub(crate) fn view_mode_state() -> ViewMode {
+    with_ui(|u| u.view_mode)
+}
+
+/// 测试用：注入一帧几何（与 `draw_screen` 相同的布局计算），便于不依赖真实渲染也能驱动指针事件。
+#[cfg(test)]
+pub(crate) fn test_layout_frame(sw: f32, sh: f32, st: &PlayerQuestState) {
+    with_ui(|u| {
+        u.scale = 1.0;
+        let m = screen_metrics(sw, sh, u.sidebar_collapsed);
+        u.metrics = m;
+        u.close_rect = [m.topbar[0] + m.topbar[2] - 44.0, m.topbar[1] + 2.0, 42.0, 20.0];
+        u.view_tree_rect = [u.close_rect[0] - 50.0, m.topbar[1] + 2.0, 46.0, 20.0];
+        u.view_list_rect = [u.view_tree_rect[0] - 48.0, m.topbar[1] + 2.0, 44.0, 20.0];
+        u.sidebar_toggle_rect = [m.sidebar[0] + 2.0, m.sidebar[1] + 2.0, 22.0, 22.0];
+        let quests = crate::quests_gen::QUESTS;
+        let cats = engine::categories();
+        let mut items: Vec<(Option<String>, [f32; 4])> = Vec::new();
+        let mut y = m.sidebar[1] + 27.0 - u.sidebar_scroll;
+        let item_h = 22.0f32;
+        items.push((None, [m.sidebar[0] + 2.0, y, m.sidebar[2] - 4.0, item_h]));
+        y += item_h + 2.0;
+        for c in &cats {
+            items.push((Some(c.clone()), [m.sidebar[0] + 2.0, y, m.sidebar[2] - 4.0, item_h]));
+            y += item_h + 2.0;
+        }
+        u.sidebar_items = items;
+        u.sidebar_max_scroll = ((y + u.sidebar_scroll) - (m.sidebar[1] + m.sidebar[3])).max(0.0);
+        match u.view_mode {
+            ViewMode::List => {
+                u.list_view_rect = m.main;
+                let order = engine::list_order_for_category(st, u.selected_cat.as_deref());
+                let row_h = 52.0f32;
+                let gap = 5.0f32;
+                let mut y = m.main[1] - u.list_scroll;
+                let mut rows = Vec::new();
+                for qi in order {
+                    rows.push((qi, [m.main[0] + 4.0, y, m.main[2] - 8.0, row_h]));
+                    y += row_h + gap;
+                }
+                u.list_max_scroll = (rows.last().map(|(_, r)| r[1] + r[3]).unwrap_or(m.main[1]) - m.main[1] - m.main[3]).max(0.0);
+                u.rows = rows;
+                u.canvas_rect = [0.0; 4];
+                u.tree_nodes.clear();
+                u.detail_open = u.selected_node.is_some();
+            }
+            ViewMode::Tree => {
+                let bottom_h = crate::ui_logic::BOTTOMBAR_H;
+                u.canvas_rect = m.main;
+                let layout = layout_tree_in(quests, u.selected_cat.as_deref()).with_status(st);
+                let origin = [m.main[0], m.main[1]];
+                let mut nodes = Vec::new();
+                for n in &layout.nodes {
+                    let sx = origin[0] + u.tree.pan.0 + n.x * u.tree.zoom;
+                    let sy = origin[1] + u.tree.pan.1 + n.y * u.tree.zoom;
+                    nodes.push((n.qi, [sx, sy, n.w * u.tree.zoom, n.h * u.tree.zoom]));
+                }
+                u.tree_nodes = nodes;
+                u.rows.clear();
+                // 与 draw_tree_view 一致：选中节点才打开详情抽屉
+                u.detail_open = u.selected_node.is_some();
+                // 底栏工具按钮（与 draw_screen 保持一致）
+                let b = m.bottombar;
+                u.tool_zoom_out = [b[0] + 4.0, b[1] + 2.0, 22.0, bottom_h - 4.0];
+                u.tool_zoom_reset = [b[0] + 28.0, b[1] + 2.0, 42.0, bottom_h - 4.0];
+                u.tool_zoom_in = [b[0] + 72.0, b[1] + 2.0, 22.0, bottom_h - 4.0];
+                u.tool_center = [b[0] + 98.0, b[1] + 2.0, 52.0, bottom_h - 4.0];
+                u.tool_reset = [b[0] + 154.0, b[1] + 2.0, 58.0, bottom_h - 4.0];
+            }
+        }
+    });
+}
+
 fn find_target_in(u: &UiState, lx: f32, ly: f32) -> Option<Target> {
     if hit(u.close_rect, lx, ly) {
         return Some(Target::Close);
@@ -575,25 +757,23 @@ fn find_target_in(u: &UiState, lx: f32, ly: f32) -> Option<Target> {
     if hit(u.view_tree_rect, lx, ly) {
         return Some(Target::ViewTree);
     }
-    // 分类页签栏（左右翻页箭头优先于页签）
-    if u.cat_max_scroll > 0.5 {
-        if u.cat_left_rect[2] > 0.0 && hit(u.cat_left_rect, lx, ly) {
-            return Some(Target::CatLeft);
-        }
-        if u.cat_right_rect[2] > 0.0 && hit(u.cat_right_rect, lx, ly) {
-            return Some(Target::CatRight);
-        }
+    if hit(u.sidebar_toggle_rect, lx, ly) {
+        return Some(Target::SidebarToggle);
     }
-    if hit(u.cat_bar_rect, lx, ly) {
-        for (key, r) in &u.cat_tabs {
+    // 侧栏（折叠时只保留窄条，整条可点也触发展开；这里只匹配可见项）
+    if hit(u.metrics.sidebar, lx, ly) {
+        if u.sidebar_collapsed {
+            return Some(Target::SidebarToggle);
+        }
+        for (key, r) in &u.sidebar_items {
             if hit(*r, lx, ly) {
-                return Some(Target::CatTab(key.clone()));
+                return Some(Target::Cat(key.clone()));
             }
         }
         return None;
     }
 
-    // 树工具栏
+    // 底栏工具（树视图）
     if u.view_mode == ViewMode::Tree {
         if hit(u.tool_zoom_in, lx, ly) {
             return Some(Target::ZoomIn);
@@ -612,7 +792,7 @@ fn find_target_in(u: &UiState, lx: f32, ly: f32) -> Option<Target> {
         }
     }
 
-    // 详情面板优先于画布节点
+    // 详情抽屉优先于画布节点
     if u.detail_open && hit(u.detail_panel_rect, lx, ly) {
         if hit(u.detail_track_rect, lx, ly) {
             return Some(Target::DetailTrack);
@@ -647,7 +827,7 @@ fn find_target_in(u: &UiState, lx: f32, ly: f32) -> Option<Target> {
                 return Some(Target::TreeNode(*qi));
             }
         }
-        return None; // 空白画布拖动平移
+        return None; // 空白画布拖动平移 / 点击关闭详情
     }
     None
 }
@@ -660,7 +840,7 @@ pub(crate) fn pointer_down(x: f32, y: f32) {
         let t = find_target_in(u, lx, ly);
         u.down_in_canvas = u.view_mode == ViewMode::Tree && hit(u.canvas_rect, lx, ly);
         u.down_in_list = u.view_mode == ViewMode::List && hit(u.list_view_rect, lx, ly);
-        u.down_in_catbar = hit(u.cat_bar_rect, lx, ly);
+        u.down_in_sidebar = !u.sidebar_collapsed && hit(u.metrics.sidebar, lx, ly);
 
         u.down_pos = Some((lx, ly));
         u.down_target = t.clone();
@@ -679,32 +859,22 @@ pub(crate) fn pointer_drag(dx: f32, dy: f32) {
         let ldx = dx / s;
         let ldy = dy / s;
         u.moved += (ldx * ldx + ldy * ldy).sqrt();
-        if u.moved > 7.0 {
+        if u.moved > DRAG_THRESHOLD {
             u.dragging = true;
             u.pressed_target = None;
         }
         if u.dragging {
             if u.down_in_canvas {
-                // 树画布平移（pan 是世界到屏幕的像素平移量，直接加屏幕逻辑位移）
-                u.pan.0 += ldx;
-                u.pan.1 += ldy;
-                clamp_pan(u);
+                // ★ 单指拖动只平移，绝不改缩放（`TreeView::pan_by` 不触碰 zoom）。
+                let canvas = u.canvas_rect;
+                u.tree.pan_by(ldx, ldy, canvas);
             } else if u.down_in_list {
                 u.list_scroll = (u.list_scroll - ldy).clamp(0.0, u.list_max_scroll.max(0.0));
-            } else if u.down_in_catbar {
-                u.cat_scroll = (u.cat_scroll - ldx).clamp(0.0, u.cat_max_scroll.max(0.0));
+            } else if u.down_in_sidebar {
+                u.sidebar_scroll = (u.sidebar_scroll - ldy).clamp(0.0, u.sidebar_max_scroll.max(0.0));
             }
         }
     });
-}
-
-fn clamp_pan(u: &mut UiState) {
-    let [_, _, cw, ch] = u.canvas_rect;
-    // 允许平移但不至于把整张图完全拖丢：限制偏移在 ±(图尺寸) 范围内
-    let lim_x = (COL_STEP * 5.0 * u.zoom + cw).max(300.0);
-    let lim_y = (ROW_STEP * 8.0 * u.zoom + ch).max(300.0);
-    u.pan.0 = u.pan.0.clamp(-lim_x, lim_x);
-    u.pan.1 = u.pan.1.clamp(-lim_y, lim_y);
 }
 
 pub(crate) fn pointer_up(x: f32, y: f32) {
@@ -715,23 +885,25 @@ pub(crate) fn pointer_up(x: f32, y: f32) {
         let down_t = u.down_target.take();
         let moved = u.moved;
         let dragging = u.dragging;
-        let empty_canvas_tap = u.down_in_canvas && u.down_target.is_none();
+        // 注意：必须在 `take()` 之前判定，否则任何画布点击都会被误判为“点空白”。
+        let empty_canvas_tap = u.down_in_canvas && down_t.is_none();
         u.down_pos = None;
         u.pressed_target = None;
         u.dragging = false;
         u.moved = 0.0;
         u.down_in_canvas = false;
         u.down_in_list = false;
-        u.down_in_catbar = false;
+        u.down_in_sidebar = false;
 
-        if dragging || moved >= 10.0 {
+        if dragging || moved >= DRAG_THRESHOLD + 3.0 {
             return None;
         }
-        if empty_canvas_tap && !u.detail_open {
+        if empty_canvas_tap {
+            // 点画布空白：关闭详情（统一由后面的 None 分支处理）
             return None;
         }
-        let t = down_t?;
-        // 松手点必须仍在目标上（空白画布点击关闭详情例外）
+        let Some(t) = down_t else { return None };
+        // 松手点必须仍在目标上
         if let Some(rt) = target_rect_of(u, &t) {
             if !hit(rt, lx, ly) {
                 return None;
@@ -752,33 +924,43 @@ pub(crate) fn pointer_up(x: f32, y: f32) {
             with_ui(|u| {
                 u.view_mode = ViewMode::List;
                 u.list_scroll = 0.0;
+                // 切换视图时清掉选中，详情抽屉只在点击节点/行时出现
+                u.selected_node = None;
+                u.highlight_req = None;
+                u.detail_open = false;
             });
         }
         Some(Target::ViewTree) => {
             with_ui(|u| {
                 u.view_mode = ViewMode::Tree;
+                u.selected_node = None;
+                u.highlight_req = None;
+                u.detail_open = false;
             });
             center_tree_on_tracked_or_first(false);
         }
-        Some(Target::CatLeft) => {
-            with_ui(|u| u.cat_scroll = (u.cat_scroll - 80.0).max(0.0));
+        Some(Target::SidebarToggle) => {
+            with_ui(|u| {
+                u.sidebar_collapsed = sidebar_toggle(u.sidebar_collapsed);
+            });
         }
-        Some(Target::CatRight) => {
-            with_ui(|u| u.cat_scroll = (u.cat_scroll + 80.0).min(u.cat_max_scroll.max(0.0)));
-        }
-        Some(Target::CatTab(key)) => {
+        Some(Target::Cat(key)) => {
             with_ui(|u| {
                 u.selected_cat = key.clone();
                 u.list_scroll = 0.0;
                 u.highlight_req = None;
-                // 若当前选中的详情节点不在该分类下，关闭详情面板
+                // 若当前选中的详情节点不在该分类下，关闭详情抽屉
                 if let Some(sel) = u.selected_node {
-                    let in_cat = crate::quests_gen::QUESTS.get(sel).map(|q| match &key {
-                        Some(c) => engine::category_of(q) == c.as_str(),
-                        None => true,
-                    }).unwrap_or(false);
+                    let in_cat = crate::quests_gen::QUESTS
+                        .get(sel)
+                        .map(|q| match &key {
+                            Some(c) => engine::category_of(q) == c.as_str(),
+                            None => true,
+                        })
+                        .unwrap_or(false);
                     if !in_cat {
                         u.selected_node = None;
+                        u.detail_open = false;
                     }
                 }
             });
@@ -787,23 +969,28 @@ pub(crate) fn pointer_up(x: f32, y: f32) {
             }
         }
         Some(Target::ListRow(qi)) => {
+            with_ui(|u| {
+                u.selected_node = Some(qi);
+                u.detail_open = true;
+            });
             act_on_quest_click(qi);
         }
         Some(Target::TreeNode(qi)) => {
             with_ui(|u| {
                 u.selected_node = Some(qi);
                 u.highlight_req = None;
+                u.detail_open = true;
             });
         }
         Some(Target::ZoomIn) => {
-            with_ui(|u| u.zoom = (u.zoom * 1.18).clamp(0.45, 1.8));
+            with_ui(|u| u.tree.zoom_in());
         }
         Some(Target::ZoomOut) => {
-            with_ui(|u| u.zoom = (u.zoom / 1.18).clamp(0.45, 1.8));
+            with_ui(|u| u.tree.zoom_out());
         }
         Some(Target::ZoomReset) => {
-            with_ui(|u| u.zoom = 0.85);
-            center_tree_on_tracked_or_first(true);
+            // 点击百分比按钮：仅重置缩放，不移动 pan
+            with_ui(|u| u.tree.reset_zoom());
         }
         Some(Target::CenterTracked) => {
             let sel = with_ui(|u| u.selected_node.filter(|&i| i < crate::quests_gen::QUESTS.len()));
@@ -815,8 +1002,7 @@ pub(crate) fn pointer_up(x: f32, y: f32) {
         }
         Some(Target::ResetView) => {
             with_ui(|u| {
-                u.zoom = 0.85;
-                u.pan = (0.0, 0.0);
+                u.tree.reset();
                 u.highlight_req = None;
             });
             center_tree_on_tracked_or_first(true);
@@ -831,37 +1017,41 @@ pub(crate) fn pointer_up(x: f32, y: f32) {
             with_ui(|u| {
                 u.selected_node = None;
                 u.highlight_req = None;
+                u.detail_open = false;
             });
         }
         Some(Target::DetailReq(rqi)) => {
-            // 点击前置项：若在当前分类内则直接选中并在画布居中高亮；否则提示并切换筛选
+            // 点击前置项：切到该前置所属分类并居中高亮；若不在当前分类则同时切换筛选
             let quests = crate::quests_gen::QUESTS;
             let Some(rq) = quests.get(rqi) else { return };
-            with_ui(|u| {
-                u.selected_node = Some(rqi);
-                u.highlight_req = Some(rqi);
-            });
             let cur_cat = with_ui(|u| u.selected_cat.clone());
             let in_cat = match &cur_cat {
                 Some(c) => engine::category_of(rq) == c.as_str(),
                 None => true,
             };
             if !in_cat {
-                // 切到该前置所属分类并居中
                 let cat = engine::category_of(rq).to_string();
-                with_ui(|u| u.selected_cat = Some(cat));
-                center_tree_on_node(rqi);
+                with_ui(|u| {
+                    u.selected_cat = Some(cat);
+                    u.selected_node = Some(rqi);
+                    u.highlight_req = Some(rqi);
+                });
             } else {
-                center_tree_on_node(rqi);
+                with_ui(|u| {
+                    u.selected_node = Some(rqi);
+                    u.highlight_req = Some(rqi);
+                });
             }
+            center_tree_on_node(rqi);
             show_banner(format!("前置：{}（点击可查看/追踪）", rq.title));
         }
         None => {
-            // 点画布空白处：关闭详情面板
+            // 点画布空白处：关闭详情抽屉
             with_ui(|u| {
                 if u.detail_open {
                     u.selected_node = None;
                     u.highlight_req = None;
+                    u.detail_open = false;
                 }
             });
         }
@@ -873,9 +1063,8 @@ fn target_rect_of(u: &UiState, t: &Target) -> Option<[f32; 4]> {
         Target::Close => Some(u.close_rect),
         Target::ViewList => Some(u.view_list_rect),
         Target::ViewTree => Some(u.view_tree_rect),
-        Target::CatTab(key) => u.cat_tabs.iter().find(|(k, _)| k == key).map(|(_, r)| *r),
-        Target::CatLeft => Some(u.cat_left_rect),
-        Target::CatRight => Some(u.cat_right_rect),
+        Target::SidebarToggle => Some(u.sidebar_toggle_rect),
+        Target::Cat(key) => u.sidebar_items.iter().find(|(k, _)| k == key).map(|(_, r)| *r),
         Target::ListRow(qi) => u.rows.iter().find(|(q, _)| q == qi).map(|(_, r)| *r),
         Target::TreeNode(qi) => u.tree_nodes.iter().find(|(q, _)| q == qi).map(|(_, r)| *r),
         Target::ZoomIn => Some(u.tool_zoom_in),
@@ -894,12 +1083,26 @@ pub(crate) fn scroll_by(dy: f32, mouse: [f32; 2]) {
         let s = u.scale.max(0.01);
         let lx = mouse[0] / s;
         let ly = mouse[1] / s;
-        if u.view_mode == ViewMode::List && hit(u.list_view_rect, lx, ly) {
-            u.list_scroll = (u.list_scroll + dy / s).clamp(0.0, u.list_max_scroll.max(0.0));
-        } else if u.view_mode == ViewMode::Tree && hit(u.canvas_rect, lx, ly) {
-            u.zoom = (u.zoom * if dy < 0.0 { 1.08 } else { 1.0 / 1.08 }).clamp(0.45, 1.8);
-        } else if hit(u.cat_bar_rect, lx, ly) {
-            u.cat_scroll = (u.cat_scroll + dy / s).clamp(0.0, u.cat_max_scroll.max(0.0));
+        let act = wheel_action(
+            u.view_mode,
+            u.dragging,
+            hit(u.list_view_rect, lx, ly),
+            hit(u.canvas_rect, lx, ly),
+            hit(u.metrics.sidebar, lx, ly),
+        );
+        match act {
+            WheelAction::None => {}
+            WheelAction::ScrollList => {
+                u.list_scroll = (u.list_scroll + dy / s).clamp(0.0, u.list_max_scroll.max(0.0));
+            }
+            WheelAction::PanTree => {
+                // ★ 滚轮在节点树只平移，绝不缩放（触屏手势在部分路径会被合成为滚轮）。
+                let canvas = u.canvas_rect;
+                u.tree.pan_by(0.0, dy / s, canvas);
+            }
+            WheelAction::ScrollSidebar => {
+                u.sidebar_scroll = (u.sidebar_scroll + dy / s).clamp(0.0, u.sidebar_max_scroll.max(0.0));
+            }
         }
     });
 }
@@ -911,12 +1114,15 @@ fn center_tree_on_node(qi: usize) {
     let Some(g) = layout.node(qi) else { return };
     with_ui(|u| {
         let [_, _, cw, ch] = u.canvas_rect;
-        // 若详情面板开着，把节点放在画布左侧可视中心
-        let avail_w = if u.detail_open { (cw - 180.0).max(120.0) } else { cw };
+        // 若详情抽屉开着，把节点放在画布左侧剩余区域的中心
+        let dw = if u.detail_open { detail_width(cw) + 6.0 } else { 0.0 };
+        let avail_w = (cw - dw).max(100.0);
         let cx = g.x + g.w * 0.5;
         let cy = g.y + g.h * 0.5;
-        u.pan.0 = avail_w * 0.5 - cx * u.zoom;
-        u.pan.1 = ch * 0.5 - cy * u.zoom;
+        u.tree.pan.0 = avail_w * 0.5 - cx * u.tree.zoom;
+        u.tree.pan.1 = ch * 0.5 - cy * u.tree.zoom;
+        let canvas = u.canvas_rect;
+        u.tree.clamp_pan(canvas);
         u.highlight_req = Some(qi);
     });
 }
@@ -941,12 +1147,14 @@ fn center_tree_on_tracked_or_first(force: bool) {
         });
     match target_qi {
         Some(qi) => {
-            // 若该任务不在当前分类，取当前分类第一个节点居中
             let cat = with_ui(|u| u.selected_cat.clone());
-            let in_cat = crate::quests_gen::QUESTS.get(qi).map(|q| match &cat {
-                Some(c) => engine::category_of(q) == c.as_str(),
-                None => true,
-            }).unwrap_or(false);
+            let in_cat = crate::quests_gen::QUESTS
+                .get(qi)
+                .map(|q| match &cat {
+                    Some(c) => engine::category_of(q) == c.as_str(),
+                    None => true,
+                })
+                .unwrap_or(false);
             if in_cat {
                 center_tree_on_node(qi);
             } else {
@@ -954,11 +1162,11 @@ fn center_tree_on_tracked_or_first(force: bool) {
                 if let Some(first) = layout.nodes.first() {
                     center_tree_on_node(first.qi);
                 } else {
-                    with_ui(|u| u.pan = (0.0, 0.0));
+                    with_ui(|u| u.tree.pan = (0.0, 0.0));
                 }
             }
         }
-        None => with_ui(|u| u.pan = (0.0, 0.0)),
+        None => with_ui(|u| u.tree.pan = (0.0, 0.0)),
     }
 }
 
@@ -976,7 +1184,11 @@ fn act_on_quest_click(qi: usize) {
                 .iter()
                 .filter_map(|r| match find_quest(quests, r) {
                     Some(i) if st.is_done(i) => None,
-                    Some(i) => Some(format!("{}（{}）", quests[i].title, category_label(engine::category_of(&quests[i])))),
+                    Some(i) => Some(format!(
+                        "{}（{}）",
+                        quests[i].title,
+                        category_label(engine::category_of(&quests[i]))
+                    )),
                     None => Some(canon_id(r)),
                 })
                 .collect();
@@ -988,16 +1200,18 @@ fn act_on_quest_click(qi: usize) {
                 u.highlight_req = first_missing_qi;
                 u.view_mode == ViewMode::Tree
             });
-            // 节点树视图下直接把缺失前置居中并用金框高亮（跨分类则切到前置所在分类）
+            // 节点树视图下把缺失前置居中并用金框高亮（跨分类则切到前置所在分类）
             if in_tree {
                 if let Some(rqi) = first_missing_qi {
                     let cat = with_ui(|u| u.selected_cat.clone());
-                    let cross = cat.as_deref().map(|c| engine::category_of(&quests[rqi]) != c).unwrap_or(false);
+                    let cross = cat
+                        .as_deref()
+                        .map(|c| engine::category_of(&quests[rqi]) != c)
+                        .unwrap_or(false);
                     if cross {
                         with_ui(|u| u.selected_cat = Some(engine::category_of(&quests[rqi]).to_string()));
                     }
                     center_tree_on_node(rqi);
-                    // 居中会覆写 highlight_req 为 rqi，此处正是我们要高亮的缺失前置节点
                 }
             }
             show_banner(format!("未解锁，缺前置：{}", missing.join("、")));
@@ -1037,17 +1251,7 @@ pub(crate) fn draw_screen(
     let [sw, sh] = draw.size();
     let m = [mouse[0] / s, mouse[1] / s];
 
-    fill_r(draw, [0.0, 0.0, sw, sh], 0xB80A0E18);
-
-    // 面板尺寸：在手机上占满约 94% 宽、90% 高
-    let pw = (sw * 0.94).clamp(260.0, 680.0).min(sw - 8.0);
-    let ph = (sh * 0.90).clamp(190.0, 440.0).min(sh - 8.0);
-    let px = (sw - pw) / 2.0;
-    let py = (sh - ph) / 2.0;
-
-    fill_r(draw, [px, py, pw, ph], COL_PANEL);
-    border_r(draw, [px, py, pw, ph], COL_BORDER);
-    fill_r(draw, [px, py, pw, 3.0], COL_ACCENT);
+    fill_r(draw, [0.0, 0.0, sw, sh], COL_BACKDROP);
 
     // 若调用方暂时没给 st，尝试再读一次共享缓存（绝不回退到伪造的 default 覆盖真实缓存）
     let fallback;
@@ -1061,142 +1265,225 @@ pub(crate) fn draw_screen(
         }
     };
 
+    let (sidebar_collapsed, view_mode, sel_cat) = with_ui(|u| {
+        u.scale = s;
+        (u.sidebar_collapsed, u.view_mode, u.selected_cat.clone())
+    });
+    let mtr = screen_metrics(sw, sh, sidebar_collapsed);
     let quests = crate::quests_gen::QUESTS;
-    let total = quests.len();
-    let done_count = st_ref.done_count(total);
 
-    // ---- 顶栏（高 32） ----
-    let close_w = 48.0f32;
-    let close_rect = [px + pw - close_w - 10.0, py + 8.0, close_w, 26.0];
+    // 面板底板
+    fill_r(draw, mtr.panel, COL_PANEL);
+    border_r(draw, mtr.panel, COL_BORDER);
+    fill_r(draw, [mtr.panel[0], mtr.panel[1], mtr.panel[2], 2.0], COL_ACCENT);
+
+    // ---- 顶部极简栏（高 26）----
+    let tb = mtr.topbar;
+    fill_r(draw, tb, COL_TOPBAR);
+    fill_r(draw, [tb[0], tb[1] + tb[3] - 1.0, tb[2], 1.0], COL_BORDER);
+
+    // 右侧 [节点树] [列表] [关闭]
+    let close_rect = [tb[0] + tb[2] - 44.0, tb[1] + 2.0, 42.0, 20.0];
+    let view_tree_rect = [close_rect[0] - 50.0, tb[1] + 2.0, 46.0, 20.0];
+    let view_list_rect = [view_tree_rect[0] - 48.0, tb[1] + 2.0, 44.0, 20.0];
+    let is_tree = view_mode == ViewMode::Tree;
+    draw_btn(draw, view_list_rect, "列表", hit(view_list_rect, m[0], m[1]), !is_tree, COL_BTN);
+    draw_btn(draw, view_tree_rect, "节点树", hit(view_tree_rect, m[0], m[1]), is_tree, COL_BTN);
     draw_btn(draw, close_rect, "关闭", hit(close_rect, m[0], m[1]), false, COL_BTN_RED);
 
-    let vt_w = 54.0f32;
-    let view_tree_rect = [close_rect[0] - vt_w - 6.0, py + 8.0, vt_w, 26.0];
-    let view_list_rect = [view_tree_rect[0] - vt_w - 6.0, py + 8.0, vt_w, 26.0];
-    let is_tree = with_ui(|u| u.view_mode == ViewMode::Tree);
-    draw_btn(draw, view_list_rect, "列表", !is_tree || hit(view_list_rect, m[0], m[1]), !is_tree, COL_BTN);
-    draw_btn(draw, view_tree_rect, "节点树", is_tree || hit(view_tree_rect, m[0], m[1]), is_tree, COL_BTN);
-
-    draw.text("任务核心", [px + 12.0, py + 13.0], COL_ACCENT, true);
-    let count_txt = format!("已完成 {done_count}/{total}");
-    let cx = view_list_rect[0] - draw.text_width(&count_txt) - 12.0;
-    draw.text(&fit_text(draw, &count_txt, (view_list_rect[0] - px - 82.0).max(40.0)), [cx.max(px + 72.0), py + 14.0], COL_TEXT, false);
-
-    // ---- 分类页签栏（高 30，按钮高 28 ≥ 24px） ----
-    let cat_bar_y = py + 38.0;
-    let cat_bar_h = 30.0f32;
-    let tab_h = 28.0f32;
-    let cats = engine::categories();
-    let cat_scroll = with_ui(|u| u.cat_scroll);
-
-    // 测量所有页签宽度
-    let mut tab_specs: Vec<(Option<String>, String, f32)> = Vec::new();
-    tab_specs.push((None, format!("全部 {done_count}/{total}"), 0.0));
-    for c in &cats {
-        let cdone = quests.iter().enumerate().filter(|(i, q)| engine::category_of(q) == c.as_str() && st_ref.is_done(*i)).count();
-        let ctotal = quests.iter().filter(|q| engine::category_of(q) == c.as_str()).count();
-        tab_specs.push((Some(c.clone()), format!("{} {cdone}/{ctotal}", category_label(c)), 0.0));
-    }
-    for item in &mut tab_specs {
-        let w = draw.text_width(&item.1) + 18.0;
-        item.2 = w.max(52.0);
-    }
-    let cat_bar_rect = [px + 10.0, cat_bar_y, pw - 20.0, cat_bar_h];
-
-    // 有横向溢出时右侧预留 50px 给 `◀` `▶` 两个箭头（高 28px ≥ 24px），页签可视区不与其重叠
-    let total_tabs_w = tab_specs.iter().map(|t| t.2 + 5.0).sum::<f32>();
-    let initial_view_w = (cat_bar_rect[2] - 52.0).max(40.0);
-    let has_cat_overflow = total_tabs_w - initial_view_w > 0.5;
-    let effective_cat_view_w = if has_cat_overflow { initial_view_w } else { cat_bar_rect[2] };
-    let cat_max_scroll_real = (total_tabs_w - effective_cat_view_w).max(0.0);
-    let cat_scroll_clamped = cat_scroll.clamp(0.0, cat_max_scroll_real);
-
-    let right_arrow_rect = if has_cat_overflow {
-        [cat_bar_rect[0] + effective_cat_view_w + 26.0, cat_bar_y + 1.0, 24.0, 28.0]
-    } else {
-        [0.0; 4]
+    // 左侧：任务核心 · 当前分类名 进度
+    let cat_key: Option<String> = sel_cat.clone();
+    let cat_name = match &cat_key {
+        None => "全部".to_string(),
+        Some(c) => category_label(c),
     };
-    let left_arrow_rect = if has_cat_overflow {
-        [cat_bar_rect[0] + effective_cat_view_w + 1.0, cat_bar_y + 1.0, 24.0, 28.0]
-    } else {
-        [0.0; 4]
-    };
+    let (cdone, ctotal) = category_completion(quests, st_ref, cat_key.as_deref());
+    let left_txt = format!("✦ 任务核心 · {cat_name} {cdone}/{ctotal}");
+    let left_max = (view_list_rect[0] - tb[0] - 12.0).max(40.0);
+    draw.text(&fit_text(draw, &left_txt, left_max), [tb[0] + 6.0, tb[1] + 6.0], COL_ACCENT, true);
 
+    // 提示（极简栏中部右侧的小提示，追踪任务用底栏显示，不再占整行横幅）
+    // ---- 底部状态/工具条（高 24，上下文相关）----
+    let bb = mtr.bottombar;
+    fill_r(draw, bb, COL_BOTTOMBAR);
+    fill_r(draw, [bb[0], bb[1], bb[2], 1.0], COL_BORDER);
+
+    // ---- 侧边栏（可折叠分类栏）----
+    let sb = mtr.sidebar;
+    fill_r(draw, sb, COL_SIDEBAR);
+    fill_r(draw, [sb[0] + sb[2] - 1.0, sb[1], 1.0, sb[3]], COL_BORDER);
+    let sb_toggle = [sb[0] + 2.0, sb[1] + 2.0, 22.0, 22.0];
+    draw_btn(draw, sb_toggle, if sidebar_collapsed { "▶" } else { "◀" }, hit(sb_toggle, m[0], m[1]), false, COL_BTN);
+
+    let mut sidebar_items: Vec<(Option<String>, [f32; 4])> = Vec::new();
+    if sidebar_collapsed {
+        // 折叠成 30px 窄条：展开箭头 + 每个分类的首字
+        let label_y = sb[1] + 28.0;
+        draw.text("全", [sb[0] + 8.0, label_y], if cat_key.is_none() { COL_ACCENT } else { COL_DIM }, false);
+        let cats = engine::categories();
+        let mut y = label_y + 14.0;
+        for c in &cats {
+            if y + 14.0 > sb[1] + sb[3] {
+                break;
+            }
+            let ch = category_label(c).chars().next().unwrap_or('?').to_string();
+            let col = if cat_key.as_deref() == Some(c.as_str()) { COL_ACCENT } else { COL_DIM };
+            draw.text(&ch, [sb[0] + 8.0, y], col, false);
+            y += 14.0;
+        }
+    } else {
+        let sidebar_scroll = with_ui(|u| u.sidebar_scroll);
+        let cats = engine::categories();
+        let item_h = 22.0f32;
+        let item_gap = 2.0f32;
+        let view_top = sb[1] + 27.0;
+        let view_h = (sb[3] - 28.0).max(10.0);
+        let total_h = (cats.len() as f32 + 1.0) * (item_h + item_gap);
+        let max_scroll = (total_h - view_h).max(0.0);
+        let sidebar_scroll_clamped = sidebar_scroll.clamp(0.0, max_scroll);
+
+        let _ = draw.with_scissor([sb[0], view_top, sb[2], view_h], &mut |d| {
+            let mut y = view_top - sidebar_scroll_clamped;
+            // 全部
+            let r_all = [sb[0] + 2.0, y, sb[2] - 4.0, item_h];
+            sidebar_items.push((None, r_all));
+            draw_sidebar_item(d, r_all, "全部", cdone, ctotal, cat_key.is_none(), hit(r_all, m[0], m[1]), quests, st_ref, None);
+            y += item_h + item_gap;
+            for c in &cats {
+                let r = [sb[0] + 2.0, y, sb[2] - 4.0, item_h];
+                sidebar_items.push((Some(c.clone()), r));
+                let (dn, tt) = category_completion(quests, st_ref, Some(c.as_str()));
+                let label = category_label(c);
+                draw_sidebar_item(d, r, &label, dn, tt, cat_key.as_deref() == Some(c.as_str()), hit(r, m[0], m[1]), quests, st_ref, Some(c.as_str()));
+                y += item_h + item_gap;
+            }
+        });
+        // 侧栏滚动条
+        if max_scroll > 0.5 {
+            let track_h = view_h;
+            let thumb_h = (track_h * (track_h / total_h)).clamp(14.0, track_h);
+            let ty = view_top + (track_h - thumb_h) * (sidebar_scroll_clamped / max_scroll);
+            fill_r(draw, [sb[0] + sb[2] - 3.0, ty, 2.0, thumb_h], COL_ACCENT);
+        }
+        with_ui(|u| {
+            u.sidebar_max_scroll = max_scroll;
+            u.sidebar_scroll = sidebar_scroll_clamped;
+        });
+    }
+
+    // 写回本帧几何缓存
     with_ui(|u| {
         if !u.was_open {
             u.was_open = true;
         }
-        u.scale = s;
-        u.root_rect = [px, py, pw, ph];
+        u.metrics = mtr;
         u.close_rect = close_rect;
         u.view_list_rect = view_list_rect;
         u.view_tree_rect = view_tree_rect;
-        // cat_bar_rect 只包含页签可视裁剪区（不含右侧箭头），避免点到被裁掉的页签
-        u.cat_bar_rect = [cat_bar_rect[0], cat_bar_rect[1], effective_cat_view_w, cat_bar_h];
-        u.cat_left_rect = left_arrow_rect;
-        u.cat_right_rect = right_arrow_rect;
-        u.cat_max_scroll = cat_max_scroll_real;
-        u.cat_scroll = cat_scroll_clamped;
-        u.cat_tabs.clear();
+        u.sidebar_toggle_rect = sb_toggle;
+        u.sidebar_items = sidebar_items;
         u.detail_req_rows.clear();
     });
 
-    // 分类栏绘制（裁剪）
-    fill_r(draw, [cat_bar_rect[0], cat_bar_rect[1] - 2.0, cat_bar_rect[2], cat_bar_h + 3.0], 0x55121824);
-    let mut tab_rows: Vec<(Option<String>, [f32; 4])> = Vec::new();
-    let _ = draw.with_scissor([cat_bar_rect[0], cat_bar_rect[1], effective_cat_view_w, cat_bar_rect[3]], &mut |d| {
-        let mut x = cat_bar_rect[0] - cat_scroll_clamped;
-        for (key, label, w) in &tab_specs {
-            let r = [x, cat_bar_y + 1.0, *w, tab_h];
-            tab_rows.push((key.clone(), r));
-            x += *w + 5.0;
-            if r[0] + r[2] < cat_bar_rect[0] || r[0] > cat_bar_rect[0] + effective_cat_view_w {
-                continue;
-            }
-            let active = match (&key, &with_ui(|u| u.selected_cat.clone())) {
-                (None, None) => true,
-                (Some(a), Some(b)) => a == b,
-                _ => false,
+    // ---- 底栏内容（按视图上下文）----
+    match view_mode {
+        ViewMode::List => {
+            let order = engine::list_order_for_category(st_ref, cat_key.as_deref());
+            let tracked_title = engine::tracked_quest_index(st_ref)
+                .and_then(|i| quests.get(i))
+                .map(|q| q.title)
+                .unwrap_or("无");
+            let txt = match banner_now() {
+                Some(b) => b,
+                None if syncing => "正在同步任务进度…".to_string(),
+                None => format!("{cat_name}: {} 个任务 · 追踪：{} · 点行切换追踪", order.len(), tracked_title),
             };
-            draw_btn(d, r, label, hit(r, m[0], m[1]) || active, active, COL_BTN);
+            let col = if banner_now().is_some() { COL_GREEN } else if syncing { COL_DIM } else { COL_CYAN };
+            draw.text(&fit_text(draw, &txt, bb[2] - 12.0), [bb[0] + 6.0, bb[1] + 5.0], col, false);
         }
-    });
-    with_ui(|u| u.cat_tabs = tab_rows);
-
-    if has_cat_overflow {
-        draw_btn(draw, left_arrow_rect, "◀", hit(left_arrow_rect, m[0], m[1]), false, COL_BTN);
-        draw_btn(draw, right_arrow_rect, "▶", hit(right_arrow_rect, m[0], m[1]), false, COL_BTN);
+        ViewMode::Tree => {
+            // 节点树工具按钮：`-`、缩放百分比（点击重置）、`+`、居中、重置视图；右侧显示节点数
+            let tool_zoom_out = [bb[0] + 4.0, bb[1] + 2.0, 22.0, bb[3] - 4.0];
+            let tool_zoom_reset = [bb[0] + 28.0, bb[1] + 2.0, 42.0, bb[3] - 4.0];
+            let tool_zoom_in = [bb[0] + 72.0, bb[1] + 2.0, 22.0, bb[3] - 4.0];
+            let tool_center = [bb[0] + 98.0, bb[1] + 2.0, 52.0, bb[3] - 4.0];
+            let tool_reset = [bb[0] + 154.0, bb[1] + 2.0, 58.0, bb[3] - 4.0];
+            let z_pct = with_ui(|u| u.tree.zoom_percent());
+            draw_btn(draw, tool_zoom_out, "−", hit(tool_zoom_out, m[0], m[1]), false, COL_BTN);
+            draw_btn(draw, tool_zoom_reset, &format!("{z_pct}%"), hit(tool_zoom_reset, m[0], m[1]), false, COL_BTN);
+            draw_btn(draw, tool_zoom_in, "+", hit(tool_zoom_in, m[0], m[1]), false, COL_BTN);
+            draw_btn(draw, tool_center, "居中", hit(tool_center, m[0], m[1]), false, COL_BTN);
+            draw_btn(draw, tool_reset, "重置视图", hit(tool_reset, m[0], m[1]), false, COL_BTN);
+            let node_count = category_node_count(cat_key.as_deref());
+            let stats = match banner_now() {
+                Some(b) => b,
+                None => format!("当前分类 {node_count} 个节点 · 拖动平移 · 点节点看详情"),
+            };
+            let stats_x = tool_reset[0] + tool_reset[2] + 8.0;
+            let stats_max = (bb[0] + bb[2] - stats_x - 4.0).max(20.0);
+            draw.text(&fit_text(draw, &stats, stats_max), [stats_x, bb[1] + 5.0], COL_DIM, false);
+            with_ui(|u| {
+                u.tool_zoom_out = tool_zoom_out;
+                u.tool_zoom_reset = tool_zoom_reset;
+                u.tool_zoom_in = tool_zoom_in;
+                u.tool_center = tool_center;
+                u.tool_reset = tool_reset;
+            });
+        }
     }
 
-    // ---- 回执横幅（高 22） ----
-    let banner_y = cat_bar_y + cat_bar_h + 3.0;
-    let banner_h = 22.0f32;
-    let (banner_txt, banner_col, banner_bg) = if syncing {
-        ("正在同步任务进度…若持续无数据请确认已进入世界".to_string(), COL_DIM, 0xCC202838)
-    } else {
-        match banner_now() {
-            Some(b) => (b, COL_GREEN, 0xCC1B3528),
-            None => {
-                let tracked_title = engine::tracked_quest_index(st_ref)
-                    .and_then(|i| quests.get(i))
-                    .map(|q| q.title)
-                    .unwrap_or("无（当前没有可追踪的未完成任务）");
-                (format!("当前追踪：{tracked_title}  ·  K/Esc 关闭"), COL_CYAN, 0xCC182838)
-            }
-        }
-    };
-    fill_r(draw, [px + 10.0, banner_y, pw - 20.0, banner_h], banner_bg);
-    draw.text(&fit_text(draw, &banner_txt, pw - 30.0), [px + 16.0, banner_y + 5.0], banner_col, false);
-
-    // ---- 主视图区 ----
-    let main_y = banner_y + banner_h + 5.0;
-    let main_h = (py + ph - main_y - 8.0).max(40.0);
-    let sel_cat = with_ui(|u| u.selected_cat.clone());
-
-    match with_ui(|u| u.view_mode) {
-        ViewMode::List => draw_list_view(draw, host, [px + 10.0, main_y, pw - 20.0, main_h], m, st_ref, sel_cat.as_deref()),
-        ViewMode::Tree => draw_tree_view(draw, host, [px + 10.0, main_y, pw - 20.0, main_h], m, st_ref, sel_cat.as_deref()),
+    // ---- 主内容区 ----
+    let main = mtr.main;
+    match view_mode {
+        ViewMode::List => draw_list_view(draw, host, main, m, st_ref, cat_key.as_deref()),
+        ViewMode::Tree => draw_tree_view(draw, host, main, m, st_ref, cat_key.as_deref()),
     }
+}
+
+fn draw_sidebar_item(
+    d: &mut dyn DrawContext,
+    r: [f32; 4],
+    label: &str,
+    done: usize,
+    total: usize,
+    active: bool,
+    hovered: bool,
+    quests: &[QuestDef],
+    st: &PlayerQuestState,
+    cat: Option<&str>,
+) {
+    let bg = if active { COL_SIDEBAR_SEL } else if hovered { COL_ROW_HOVER } else { COL_SIDEBAR };
+    fill_r(d, r, bg);
+    if active {
+        fill_r(d, [r[0], r[1], 2.5, r[3]], COL_ACCENT);
+        border_r(d, r, COL_ACCENT);
+    }
+    let text_col = if active { COL_ACCENT } else { COL_TEXT };
+    // 首字小方块（分类图标位）
+    let icon_r = [r[0] + 5.0, r[1] + 3.0, 16.0, 16.0];
+    fill_r(d, icon_r, 0xCC26324A);
+    let first = label.chars().next().unwrap_or('?').to_string();
+    d.text(&first, [icon_r[0] + 3.0, icon_r[1] + 4.0], text_col, false);
+
+    let progress_txt = format!("{done}/{total}");
+    let pw = d.text_width(&progress_txt);
+    let px = r[0] + r[2] - pw - 4.0;
+    d.text(&progress_txt, [px, r[1] + 6.0], if done == total && total > 0 { COL_GREEN } else { COL_DIM }, false);
+
+    let title_x = icon_r[0] + icon_r[2] + 4.0;
+    let title_max = (px - title_x - 3.0).max(10.0);
+    d.text(&fit_text(d, label, title_max), [title_x, r[1] + 6.0], text_col, false);
+
+    // 完成度微条
+    if total > 0 {
+        let bw = (r[2] - 10.0).max(10.0);
+        let ratio = done as f32 / total as f32;
+        fill_r(d, [r[0] + 5.0, r[1] + r[3] - 2.0, bw, 1.2], COL_BAR_BG);
+        if ratio > 0.0 {
+            fill_r(d, [r[0] + 5.0, r[1] + r[3] - 2.0, bw * ratio, 1.2], if ratio >= 1.0 { COL_GREEN } else { COL_ACCENT });
+        }
+    }
+    let _ = (quests, st, cat);
 }
 
 fn draw_btn(draw: &mut dyn DrawContext, r: [f32; 4], label: &str, hovered_or_hl: bool, active: bool, base: u32) {
@@ -1205,8 +1492,17 @@ fn draw_btn(draw: &mut dyn DrawContext, r: [f32; 4], label: &str, hovered_or_hl:
     border_r(draw, r, if active { COL_ACCENT } else { COL_BORDER });
     let tw = draw.text_width(label).min(r[2] - 4.0);
     let tx = r[0] + (r[2] - tw).max(4.0) * 0.5;
-    draw.text(&fit_text(draw, label, r[2] - 6.0), [tx, r[1] + (r[3] - 10.0).max(2.0) * 0.5], if active { COL_ACCENT } else { COL_TEXT }, false);
+    draw.text(
+        &fit_text(draw, label, r[2] - 6.0),
+        [tx, r[1] + (r[3] - 9.0).max(2.0) * 0.5],
+        if active { COL_ACCENT } else { COL_TEXT },
+        false,
+    );
 }
+
+// ============================================================================
+// 列表视图（宽行卡片）
+// ============================================================================
 
 fn draw_list_view(
     draw: &mut dyn DrawContext,
@@ -1216,31 +1512,45 @@ fn draw_list_view(
     st: &PlayerQuestState,
     cat_filter: Option<&str>,
 ) {
-    let row_h = 58.0f32;
-    let row_gap = 6.0f32;
+    let row_h = 52.0f32;
+    let row_gap = 5.0f32;
     let order = engine::list_order_for_category(st, cat_filter);
-    let total_h = if order.is_empty() { 0.0 } else { order.len() as f32 * row_h + (order.len() - 1) as f32 * row_gap };
+    let total_h = if order.is_empty() {
+        0.0
+    } else {
+        order.len() as f32 * row_h + (order.len() - 1) as f32 * row_gap
+    };
     let max_scroll = (total_h - area[3]).max(0.0);
-    let scroll = with_ui(|u| {
+    let (scroll, selected_node, detail_open) = with_ui(|u| {
         u.list_scroll = u.list_scroll.clamp(0.0, max_scroll);
         u.list_max_scroll = max_scroll;
         u.list_view_rect = area;
         u.rows.clear();
-        u.detail_open = false;
-        u.list_scroll
+        u.detail_open = u.selected_node.is_some();
+        if u.selected_node.is_none() {
+            u.detail_panel_rect = [0.0; 4];
+            u.detail_track_rect = [0.0; 4];
+            u.detail_close_rect = [0.0; 4];
+            u.detail_req_rows.clear();
+        }
+        (u.list_scroll, u.selected_node, u.detail_open)
     });
+
+    // 列表视图下，被选中的行右侧会滑出详情抽屉（覆盖在列表右侧，主视图仍保留 ≥66%）
+    let dw = if detail_open { detail_width(area[2]) + 4.0 } else { 0.0 };
+    let list_visible = [area[0], area[1], (area[2] - dw).max(80.0), area[3]];
 
     let mut rows_cache = Vec::new();
     let _ = draw.with_scissor(area, &mut |d| {
         let mut y = area[1] - scroll;
         for &qi in &order {
-            let r = [area[0], y, area[2], row_h];
+            let r = [area[0] + 4.0, y, (area[2] - 8.0 - dw).max(80.0), row_h];
             y += row_h + row_gap;
             rows_cache.push((qi, r));
             if r[1] + r[3] < area[1] || r[1] > area[1] + area[3] {
                 continue;
             }
-            draw_list_row(host, d, r, qi, st, hit(r, m[0], m[1]));
+            draw_list_row(host, d, r, qi, st, hit(r, m[0], m[1]), selected_node == Some(qi));
         }
     });
     with_ui(|u| u.rows = rows_cache);
@@ -1253,54 +1563,72 @@ fn draw_list_view(
         let ty = area[1] + (track_h - thumb_h) * (scroll / max_scroll);
         fill_r(draw, [area[0] + area[2] - 3.0, ty, 3.0, thumb_h], COL_ACCENT);
     }
+
+    // 详情抽屉（列表视图）
+    if detail_open {
+        if let Some(sel) = selected_node {
+            let panel_x = list_visible[0] + list_visible[2];
+            draw_detail_drawer(draw, host, [panel_x, area[1], area[2] - (panel_x - area[0]), area[3]], m, sel, st);
+        }
+    }
 }
 
-fn draw_list_row(host: &dyn ClientHost, d: &mut dyn DrawContext, r: [f32; 4], qi: usize, st: &PlayerQuestState, hovered: bool) {
+fn draw_list_row(
+    host: &dyn ClientHost,
+    d: &mut dyn DrawContext,
+    r: [f32; 4],
+    qi: usize,
+    st: &PlayerQuestState,
+    hovered: bool,
+    selected: bool,
+) {
     let quests = crate::quests_gen::QUESTS;
     let q = &quests[qi];
     let status = engine::status_of(st, qi);
-    let explicit_tracked = st.tracked_index() == Some(qi) && status != QuestStatus::Completed && status != QuestStatus::Locked;
+    let explicit_tracked = st.tracked_index() == Some(qi)
+        && status != QuestStatus::Completed
+        && status != QuestStatus::Locked;
 
     fill_r(d, r, if explicit_tracked { COL_ROW_TRACKED } else if hovered { COL_ROW_HOVER } else { COL_ROW });
-    border_r(d, r, if explicit_tracked { COL_ACCENT } else { 0xFF313C52 });
+    border_r(d, r, if selected { COL_ACCENT } else if explicit_tracked { COL_ACCENT } else { 0xFF313C52 });
     let sc = status_color(status);
     fill_r(d, [r[0], r[1], 3.0, r[3]], sc);
 
-    let [x, y, w, _] = r;
+    let [x, y, w, h] = r;
     // 图标
-    fill_r(d, [x + 8.0, y + 8.0, 32.0, 32.0], 0xFF141A26);
+    fill_r(d, [x + 6.0, y + 8.0, 36.0, 36.0], 0xFF141A26);
     let mut icon_ok = false;
     if let Some(ik) = item_key_of(host, q.icon) {
-        icon_ok = d.item(ik, [x + 11.0, y + 11.0], 26.0);
+        icon_ok = d.item(ik, [x + 10.0, y + 12.0], 28.0);
     }
     if !icon_ok {
-        d.text("?", [x + 20.0, y + 17.0], COL_DIM, false);
+        d.text("?", [x + 21.0, y + 19.0], COL_DIM, false);
     }
 
-    // 徽章 + priority 星标（右侧）
+    // 右侧：状态徽章 + priority 星标
     let (badge, bcol) = status_badge_text(status, explicit_tracked);
-    let bw = d.text_width(badge) + 12.0;
-    let badge_r = [x + w - bw - 8.0, y + 7.0, bw, 18.0];
+    let bw = d.text_width(badge) + 10.0;
+    let badge_r = [x + w - bw - 6.0, y + 5.0, bw, 15.0];
     fill_r(d, badge_r, 0x66000000);
     border_r(d, badge_r, bcol);
-    d.text(badge, [badge_r[0] + 6.0, badge_r[1] + 4.0], bcol, false);
+    d.text(badge, [badge_r[0] + 5.0, badge_r[1] + 3.0], bcol, false);
+    let mut right_used = bw + 10.0;
 
     let pri = pri_text(q.priority);
-    let mut right_used = bw + 12.0;
     if !pri.is_empty() {
         let pw = d.text_width(&pri) + 4.0;
-        d.text(&pri, [badge_r[0] - pw - 4.0, y + 11.0], COL_ACCENT, false);
-        right_used += pw + 4.0;
+        d.text(&pri, [badge_r[0] - pw - 2.0, y + 7.0], COL_ACCENT, false);
+        right_used += pw + 2.0;
     }
 
     let tx = x + 48.0;
-    let tw_max = (w - 48.0 - right_used).max(60.0);
+    let tw_max = (w - 48.0 - right_used - 6.0).max(50.0);
     let tcol = match status {
         QuestStatus::Locked => COL_LOCKED,
         QuestStatus::Completed => COL_GREEN,
         _ => COL_TEXT,
     };
-    d.text(&fit_text(d, q.title, tw_max), [tx, y + 7.0], tcol, true);
+    d.text(&fit_text(d, q.title, tw_max), [tx, y + 6.0], tcol, true);
 
     // 第二行：目标进度 或 前置缺失提示（含跨分类前置）
     let line2 = if status == QuestStatus::Locked {
@@ -1309,32 +1637,48 @@ fn draw_list_row(host: &dyn ClientHost, d: &mut dyn DrawContext, r: [f32; 4], qi
             .iter()
             .filter_map(|r| {
                 let i = find_quest(quests, r)?;
-                if st.is_done(i) { return None }
+                if st.is_done(i) {
+                    return None;
+                }
                 let cat_tag = if engine::category_of(&quests[i]) != engine::category_of(q) {
                     format!("·{}", category_label(engine::category_of(&quests[i])))
-                } else { String::new() };
+                } else {
+                    String::new()
+                };
                 Some(format!("{}{}", quests[i].title, cat_tag))
             })
             .collect();
-        if missing.is_empty() { format!("分类：{}", category_label(engine::category_of(q))) } else { format!("前置未满足：{}", missing.join("、")) }
+        if missing.is_empty() {
+            format!("分类：{}", category_label(engine::category_of(q)))
+        } else {
+            format!("前置未满足：{}", missing.join("、"))
+        }
     } else {
-        q.objectives.iter().enumerate().map(|(oi, _)| objective_line_text(q, st, qi, oi)).collect::<Vec<_>>().join("  ")
+        q.objectives
+            .iter()
+            .enumerate()
+            .map(|(oi, _)| objective_line_text(q, st, qi, oi))
+            .collect::<Vec<_>>()
+            .join("  ")
     };
-    d.text(&fit_text(d, &line2, tw_max), [tx, y + 24.0], if status == QuestStatus::Locked { COL_LOCKED } else { COL_TEXT }, false);
+    d.text(
+        &fit_text(d, &line2, tw_max + right_used * 0.0),
+        [tx, y + 20.0],
+        if status == QuestStatus::Locked { COL_LOCKED } else { COL_TEXT },
+        false,
+    );
 
-    // 进度条 + 奖励/分类提示
-    let bar_w = (tw_max * 0.35).clamp(40.0, 120.0);
-    let ratio = if status == QuestStatus::Completed { 1.0 } else {
-        q.objectives.iter().enumerate().map(|(oi, o)| if o.count > 0 { st.current_of(qi, oi).min(o.count) as f32 / o.count as f32 } else { 1.0 }).sum::<f32>() / q.objectives.len().max(1) as f32
-    };
-    fill_r(d, [tx, y + 43.0, bar_w, 5.0], COL_BAR_BG);
+    // 第三行：进度条 + 分类/奖励提示
+    let ratio = quest_progress_ratio(q, st, qi, status);
+    let bar_w = (tw_max * 0.32).clamp(40.0, 130.0);
+    fill_r(d, [tx, y + h - 9.0, bar_w, 4.0], COL_BAR_BG);
     if ratio > 0.0 {
-        fill_r(d, [tx, y + 43.0, bar_w * ratio, 5.0], sc);
+        fill_r(d, [tx, y + h - 9.0, bar_w * ratio, 4.0], sc);
     }
     let info_x = tx + bar_w + 8.0;
-    let info_w = (x + w - info_x - 8.0).max(0.0);
+    let info_w = (x + w - info_x - 6.0).max(0.0);
     let info = format!("{} · {}", category_label(engine::category_of(q)), reward_text(q));
-    d.text(&fit_text(d, &info, info_w), [info_x, y + 39.0], COL_DIM, false);
+    d.text(&fit_text(d, &info, info_w), [info_x, y + h - 15.0], COL_DIM, false);
 }
 
 // ============================================================================
@@ -1347,7 +1691,6 @@ fn world_to_screen(origin: [f32; 2], pan: (f32, f32), zoom: f32, wx: f32, wy: f3
 
 fn draw_orth_line(d: &mut dyn DrawContext, from: [f32; 2], to: [f32; 2], color: u32, thickness: f32, dashed: bool) {
     let t = thickness.max(1.0);
-    // 前置在左，指向右侧目标：从 from 右边中点出发 → 中间 x → to 左边中点
     let mid_x = (from[0] + to[0]) * 0.5;
     draw_seg_h(d, from[0], mid_x, from[1], t, color, dashed);
     draw_seg_v(d, mid_x, from[1], to[1], t, color, dashed);
@@ -1396,53 +1739,22 @@ fn draw_tree_view(
     st: &PlayerQuestState,
     cat_filter: Option<&str>,
 ) {
-    // 工具条高 28
-    let bar_h = 28.0f32;
-    let bw = 28.0f32;
-    let tx0 = area[0];
-    let ty0 = area[1];
-    let tool_zoom_out = [tx0, ty0, bw, bar_h];
-    let tool_zoom_reset = [tx0 + bw + 4.0, ty0, 48.0, bar_h];
-    let tool_zoom_in = [tx0 + bw + 56.0, ty0, bw, bar_h];
-
-    let z_btn = with_ui(|u| u.zoom);
-    let tool_center = [tool_zoom_in[0] + bw + 10.0, ty0, 96.0, bar_h];
-    let tool_reset = [tool_center[0] + 102.0, ty0, 62.0, bar_h];
-
-    draw_btn(draw, tool_zoom_out, "−", hit(tool_zoom_out, m[0], m[1]), false, COL_BTN);
-    draw_btn(draw, tool_zoom_reset, &format!("{}%", (z_btn * 100.0).round() as i32), hit(tool_zoom_reset, m[0], m[1]), false, COL_BTN);
-    draw_btn(draw, tool_zoom_in, "+", hit(tool_zoom_in, m[0], m[1]), false, COL_BTN);
-    draw_btn(draw, tool_center, "居中追踪/选中", hit(tool_center, m[0], m[1]), false, COL_BTN);
-    draw_btn(draw, tool_reset, "重置视图", hit(tool_reset, m[0], m[1]), false, COL_BTN);
-
-    // 提示文字（画布右上）
-    let hint = if cat_filter.is_some() { "当前只显示该分类 · 拖动平移" } else { "拖动平移 · 点节点看详情" };
-    draw.text(hint, [tool_reset[0] + tool_reset[2] + 10.0, ty0 + 9.0], COL_DIM, false);
-
-    let canvas_rect = [area[0], area[1] + bar_h + 4.0, area[2], area[3] - bar_h - 4.0];
-
+    // 主区域全画布（底栏工具条已在 `draw_screen` 里画好）
+    let canvas_rect = area;
     let quests = crate::quests_gen::QUESTS;
     let layout = layout_tree_in(quests, cat_filter).with_status(st);
-    let (pan, zoom) = with_ui(|u| {
+    let (pan, zoom, selected_qi) = with_ui(|u| {
         u.canvas_rect = canvas_rect;
-        u.tool_zoom_out = tool_zoom_out;
-        u.tool_zoom_reset = tool_zoom_reset;
-        u.tool_zoom_in = tool_zoom_in;
-        u.tool_center = tool_center;
-        u.tool_reset = tool_reset;
-        (u.pan, u.zoom)
+        (u.tree.pan, u.tree.zoom, u.selected_node.filter(|&i| i < quests.len()))
     });
 
-    // 背景网格点
     let origin = [canvas_rect[0], canvas_rect[1]];
-    fill_r(draw, canvas_rect, 0xFF141B28);
+    fill_r(draw, canvas_rect, COL_CANVAS);
 
     let mut drawn_nodes_rects: Vec<(usize, [f32; 4])> = Vec::new();
-    let selected_qi = with_ui(|u| u.selected_node.filter(|&i| i < quests.len()));
 
-    // 1) 连线（裁剪在画布内，且只画包围盒与画布相交的连线）
     let _ = draw.with_scissor(canvas_rect, &mut |d| {
-        // 网格背景
+        // 网格背景点
         let grid = 36.0 * zoom;
         if grid > 8.0 {
             let start_gx = ((origin[0] + pan.0) / grid).floor() * grid;
@@ -1458,10 +1770,10 @@ fn draw_tree_view(
             }
         }
 
+        // 1) 连线
         for e in &layout.edges {
             let Some(g_from) = layout.node(e.from_qi) else { continue };
             let Some(g_to) = layout.node(e.to_qi) else { continue };
-            // 仅两端都在当前分类视图内时直接连到目标节点（跨分类前置在节点卡片与详情面板提示）
             let p0w = [g_from.x + g_from.w, g_from.y + g_from.h * 0.5];
             let p1w = [g_to.x, g_to.y + g_to.h * 0.5];
             let p0 = world_to_screen(origin, pan, zoom, p0w[0], p0w[1]);
@@ -1471,20 +1783,19 @@ fn draw_tree_view(
             let miny = p0[1].min(p1[1]) - 60.0;
             let maxy = p0[1].max(p1[1]) + 60.0;
             let bbox = [minx, miny, (maxx - minx).max(1.0), (maxy - miny).max(1.0)];
-            if !rects_overlap(bbox, canvas_rect) {
+            if !rect_overlap(bbox, canvas_rect) {
                 continue;
             }
             let (col, th, dashed) = if e.satisfied {
-                (0xDD6CE58B, 2.6f32 * zoom.sqrt(), false)
+                (0xDD6CE58B, 2.2f32 * zoom.sqrt(), false)
             } else {
-                (0xAA56627A, 1.8f32, true)
+                (0xAA56627A, 1.5f32, true)
             };
             draw_orth_line(d, p0, p1, col, th, dashed);
-            // 箭头小方块
-            d.fill([p1[0] - 3.0, p1[1] - 3.0, 6.0, 6.0], col);
+            d.fill([p1[0] - 2.5, p1[1] - 2.5, 5.0, 5.0], col);
         }
 
-        // 2) 可见节点：先按屏幕矩形裁剪，只画可见的
+        // 2) 可见节点
         for n in layout.visible_nodes(pan, zoom, origin, canvas_rect) {
             let p = world_to_screen(origin, pan, zoom, n.x, n.y);
             let r = [p[0], p[1], n.w * zoom, n.h * zoom];
@@ -1493,7 +1804,7 @@ fn draw_tree_view(
         }
     });
 
-    // 高亮缺失前置节点（画粗金框 + 双层边框醒目提示）
+    // 高亮缺失前置节点（金色双层边框）
     let hl = with_ui(|u| u.highlight_req);
     if let Some(hqi) = hl {
         if let Some((_, r)) = drawn_nodes_rects.iter().find(|(q, _)| *q == hqi) {
@@ -1502,28 +1813,28 @@ fn draw_tree_view(
         }
     }
 
+    let has_detail = selected_qi.is_some();
     with_ui(|u| {
         u.tree_nodes = drawn_nodes_rects;
-        u.detail_open = selected_qi.is_some();
-        u.detail_panel_rect = [0.0; 4];
-        u.detail_track_rect = [0.0; 4];
-        u.detail_close_rect = [0.0; 4];
-        u.detail_req_rows.clear();
+        u.detail_open = has_detail;
+        if !has_detail {
+            u.detail_panel_rect = [0.0; 4];
+            u.detail_track_rect = [0.0; 4];
+            u.detail_close_rect = [0.0; 4];
+            u.detail_req_rows.clear();
+        }
     });
 
-    // 3) 详情面板（在画布右侧覆盖浮层，同样用 with_scissor 裁剪）
+    // 3) 详情抽屉（选中节点才滑出，右侧覆盖；未选中完全不占画布）
     if let Some(sel) = selected_qi {
-        draw_detail_panel(draw, host, canvas_rect, m, sel, st);
-    } else {
-        // 未选中节点时在画布左上角提示总节点数/分类完成度
-        let cat_nodes = layout.nodes.len();
-        draw.text(
-            &format!("共 {cat_nodes} 个节点 · 点卡片查看详情与追踪"),
-            [canvas_rect[0] + 8.0, canvas_rect[1] + canvas_rect[3] - 18.0],
-            COL_DIM,
-            false,
-        );
+        let dw = detail_width(canvas_rect[2]);
+        let panel_rect = [canvas_rect[0] + canvas_rect[2] - dw, canvas_rect[1], dw, canvas_rect[3]];
+        draw_detail_drawer(draw, host, panel_rect, m, sel, st);
     }
+}
+
+fn rect_overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1]
 }
 
 fn draw_node_card(
@@ -1543,48 +1854,57 @@ fn draw_node_card(
 
     fill_r(d, r, if status == QuestStatus::Locked { 0xFF1A2030 } else { COL_ROW });
     border_r(d, r, if selected { COL_ACCENT } else { sc });
-    fill_r(d, [r[0], r[1], 3.5 * zoom, r[3]], sc);
+    fill_r(d, [r[0], r[1], 3.0 * zoom, r[3]], sc);
 
-    // 图标尺寸随缩放
-    let icon_sz = (26.0 * zoom).clamp(14.0, 36.0);
+    let icon_sz = (24.0 * zoom).clamp(12.0, 34.0);
     if let Some(ik) = item_key_of(host, q.icon) {
-        let _ = d.item(ik, [r[0] + 8.0 * zoom, r[1] + 8.0 * zoom], icon_sz);
+        let _ = d.item(ik, [r[0] + 5.0 * zoom, r[1] + 6.0 * zoom], icon_sz);
     }
 
-    // 文本用 text_scaled 随 zoom 缩放
     let fs = zoom.clamp(0.55, 1.4);
-    let tx = r[0] + icon_sz + 14.0 * zoom;
+    let tx = r[0] + icon_sz + 9.0 * zoom;
 
-    // 标题 + 状态徽章
+    // 状态徽章
     let badge = status_label_short(status);
-    let bcol = sc;
-    let badge_w = d.text_width(badge) * fs + 10.0 * zoom;
-    let bx = r[0] + r[2] - badge_w - 6.0 * zoom;
-    fill_r(d, [bx, r[1] + 6.0 * zoom, badge_w, 15.0 * zoom], 0x88000000);
-    d.text_scaled(badge, [bx + 5.0 * zoom, r[1] + 9.0 * zoom], fs, bcol, false);
+    let badge_w = d.text_width(badge) * fs + 8.0 * zoom;
+    let bx = r[0] + r[2] - badge_w - 4.0 * zoom;
+    fill_r(d, [bx, r[1] + 4.0 * zoom, badge_w, 13.0 * zoom], 0x88000000);
+    d.text_scaled(badge, [bx + 4.0 * zoom, r[1] + 6.5 * zoom], fs, sc, false);
 
-    let title_max = (bx - tx - 6.0).max(20.0);
-    d.text_scaled(&fit_text_scaled(d, q.title, title_max, fs), [tx, r[1] + 10.0 * zoom], fs, if status == QuestStatus::Locked { COL_LOCKED } else { COL_TEXT }, true);
+    let title_max = (bx - tx - 3.0).max(18.0);
+    d.text_scaled(
+        &fit_text_scaled(d, q.title, title_max, fs),
+        [tx, r[1] + 7.0 * zoom],
+        fs,
+        if status == QuestStatus::Locked { COL_LOCKED } else { COL_TEXT },
+        true,
+    );
 
     // 进度
     let (cur, target) = primary_progress(q, st, qi);
-    let prog = format!("{}/{}", cur, target);
-    d.text_scaled(&prog, [tx, r[1] + 31.0 * zoom], fs, bcol, false);
+    let prog = format!("{cur}/{target}");
+    d.text_scaled(&prog, [tx, r[1] + 26.0 * zoom], fs, sc, false);
 
-    // priority 星标（右上角下侧）
+    // priority 星标
     let pri = pri_text(q.priority);
     if !pri.is_empty() {
         let pw = d.text_width(&pri) * fs;
-        d.text_scaled(&pri, [(r[0] + r[2] - pw - 8.0 * zoom).max(tx + 40.0), r[1] + 31.0 * zoom], fs, COL_ACCENT, false);
+        d.text_scaled(
+            &pri,
+            [(r[0] + r[2] - pw - 5.0 * zoom).max(tx + 30.0), r[1] + 26.0 * zoom],
+            fs,
+            COL_ACCENT,
+            false,
+        );
     }
 
     // 进度条
-    let bar_x = r[0] + 8.0 * zoom;
-    let bar_w = (r[2] - 16.0 * zoom).max(20.0);
-    let by = r[1] + 52.0 * zoom;
-    fill_r(d, [bar_x, by, bar_w, 5.0 * zoom], COL_BAR_BG);
+    let bar_x = r[0] + 5.0 * zoom;
+    let bar_w = (r[2] - 10.0 * zoom).max(16.0);
+    let by = r[1] + 45.0 * zoom;
+    fill_r(d, [bar_x, by, bar_w, 4.0 * zoom], COL_BAR_BG);
     if target > 0 && status != QuestStatus::Locked {
-        fill_r(d, [bar_x, by, bar_w * (cur.min(target) as f32 / target as f32), 5.0 * zoom], sc);
+        fill_r(d, [bar_x, by, bar_w * (cur.min(target) as f32 / target as f32), 4.0 * zoom], sc);
     }
 
     // 底部：分类或跨分类前置提示
@@ -1613,7 +1933,13 @@ fn draw_node_card(
     } else {
         category_label(engine::category_of(q))
     };
-    d.text_scaled(&fit_text_scaled(d, &bottom, r[2] - 16.0 * zoom, fs * 0.92), [bar_x, r[1] + 64.0 * zoom], fs * 0.92, COL_DIM, false);
+    d.text_scaled(
+        &fit_text_scaled(d, &bottom, r[2] - 10.0 * zoom, fs * 0.9),
+        [bar_x, r[1] + 56.0 * zoom],
+        fs * 0.9,
+        COL_DIM,
+        false,
+    );
 }
 
 fn status_label_short(s: QuestStatus) -> &'static str {
@@ -1643,10 +1969,14 @@ fn fit_text_scaled(d: &dyn DrawContext, s: &str, max_w: f32, fs: f32) -> String 
     format!("{out}…")
 }
 
-fn draw_detail_panel(
+// ============================================================================
+// 详情抽屉（点节点/行才显示，宽约 150~200 逻辑像素）
+// ============================================================================
+
+fn draw_detail_drawer(
     draw: &mut dyn DrawContext,
     host: &dyn ClientHost,
-    canvas_rect: [f32; 4],
+    panel_rect: [f32; 4],
     m: [f32; 2],
     qi: usize,
     st: &PlayerQuestState,
@@ -1656,66 +1986,70 @@ fn draw_detail_panel(
     let status = engine::status_of(st, qi);
     let sc = status_color(status);
 
-    let pw = 192.0f32.min(canvas_rect[2] * 0.58).max(150.0);
-    let ph = (canvas_rect[3] - 12.0).max(90.0);
-    let px = canvas_rect[0] + canvas_rect[2] - pw - 6.0;
-    let py = canvas_rect[1] + 6.0;
-    let panel_rect = [px, py, pw, ph];
-
-    fill_r(draw, panel_rect, 0xFA101724);
+    let [px, py, pw, ph] = panel_rect;
+    fill_r(draw, panel_rect, COL_DETAIL);
     border_r(draw, panel_rect, sc);
-    fill_r(draw, [px, py, pw, 3.0], sc);
+    fill_r(draw, [px, py, pw, 2.5], sc);
 
-    // 详情面板内部坐标与裁剪（注意裁剪必须包住底部按钮）
-    let mut detail_req_rows = Vec::new();
-    let track_rect;
-    let close_rect;
+    let close_rect = [px + pw - 46.0, py + 4.0, 42.0, 18.0];
+    draw_btn(draw, close_rect, "关闭", hit(close_rect, m[0], m[1]), false, COL_BTN_RED);
 
-    // 先预留按钮位置（底部）
-    let close_r = [px + pw - 44.0 - 6.0, py + ph - 32.0, 44.0, 26.0];
-    let track_w = (pw - 44.0 - 26.0).max(60.0);
-    let track_r = [px + 6.0, py + ph - 32.0, track_w, 26.0];
-    close_rect = close_r;
-    track_rect = track_r;
+    let mut detail_req_rows: Vec<(usize, [f32; 4])> = Vec::new();
+    let track_h = 22.0f32;
+    let track_rect = [px + 5.0, py + ph - track_h - 4.0, pw - 10.0, track_h];
 
-    let _ = draw.with_scissor(panel_rect, &mut |d| {
-        d.text(&fit_text(d, q.title, pw - 14.0), [px + 7.0, py + 8.0], if status == QuestStatus::Locked { COL_LOCKED } else { COL_TEXT }, true);
+    let _ = draw.with_scissor([px, py, pw, ph - track_h - 8.0], &mut |d| {
+        // 图标 + 标题
+        let icon_r = [px + 6.0, py + 8.0, 26.0, 26.0];
+        fill_r(d, icon_r, 0xFF141A26);
+        if let Some(ik) = item_key_of(host, q.icon) {
+            let _ = d.item(ik, [icon_r[0] + 2.0, icon_r[1] + 2.0], 22.0);
+        }
+        let title_x = icon_r[0] + icon_r[2] + 5.0;
+        let title_max = (close_rect[0] - title_x - 4.0).max(30.0);
+        d.text(
+            &fit_text(d, q.title, title_max),
+            [title_x, py + 9.0],
+            if status == QuestStatus::Locked { COL_LOCKED } else { COL_TEXT },
+            true,
+        );
         let badge = format!("{} · {}", engine::status_label(status), category_label(engine::category_of(q)));
-        d.text(&fit_text(d, &badge, pw - 14.0), [px + 7.0, py + 23.0], sc, false);
+        d.text(&fit_text(d, &badge, title_max, ), [title_x, py + 22.0], sc, false);
         let pri = pri_text(q.priority);
         if !pri.is_empty() {
-            let pwidth = d.text_width(&pri);
-            d.text(&pri, [px + pw - pwidth - 8.0, py + 23.0], COL_ACCENT, false);
+            d.text(&pri, [icon_r[0] + 2.0, py + 37.0], COL_ACCENT, false);
         }
 
-        let mut y = py + 39.0;
-        let limit_y = py + ph - 36.0;
-        for l in wrap_cn(d, q.desc, pw - 14.0, 3) {
+        let mut y = py + 40.0;
+        let limit_y = py + ph - track_h - 12.0;
+
+        // 描述
+        for l in wrap_cn(d, q.desc, pw - 12.0, 3) {
+            if y + 10.0 > limit_y {
+                break;
+            }
+            d.text(&fit_text(d, &l, pw - 12.0), [px + 6.0, y], COL_DIM, false);
+            y += 11.0;
+        }
+        y += 2.0;
+
+        // 目标进度
+        for oi in 0..q.objectives.len() {
             if y + 11.0 > limit_y {
                 break;
             }
-            d.text(&fit_text(d, &l, pw - 14.0), [px + 7.0, y], COL_DIM, false);
+            let line = objective_line_text(q, st, qi, oi);
+            d.text(&fit_text(d, &line, pw - 12.0), [px + 6.0, y], COL_TEXT, false);
             y += 12.0;
         }
-        y += 3.0;
+        y += 2.0;
 
-        // 目标
-        for (oi, _o) in q.objectives.iter().enumerate() {
-            if y + 12.0 > limit_y {
-                break;
-            }
-            let line = objective_line_text(q, st, qi, oi);
-            d.text(&fit_text(d, &line, pw - 14.0), [px + 7.0, y], COL_TEXT, false);
-            y += 13.0;
-        }
-        y += 3.0;
-
-        // 前置列表（可点击跳转）
-        if !q.requires.is_empty() && y + 12.0 <= limit_y {
-            d.text("前置（点按跳转）：", [px + 7.0, y], COL_DIM, false);
-            y += 13.0;
+        // 前置列表（可点跳转）
+        if !q.requires.is_empty() && y + 11.0 <= limit_y {
+            d.text("前置（点按跳转）：", [px + 6.0, y], COL_DIM, false);
+            y += 12.0;
             for r in q.requires {
-                if y + 18.0 > limit_y {
+                if y + 16.0 > limit_y {
                     break;
                 }
                 let Some(rqi) = find_quest(quests, r) else { continue };
@@ -1724,40 +2058,46 @@ fn draw_detail_panel(
                 let rcol = if ok { COL_GREEN } else { COL_LOCKED };
                 let tag = if engine::category_of(rq) != engine::category_of(q) {
                     format!(" [{}]", category_label(engine::category_of(rq)))
-                } else { String::new() };
-                let rr = [px + 7.0, y, pw - 14.0, 17.0];
+                } else {
+                    String::new()
+                };
+                let rr = [px + 6.0, y, pw - 12.0, 15.0];
                 detail_req_rows.push((rqi, rr));
                 fill_r(d, rr, 0x44182030);
                 let prefix = if ok { "✔ " } else { "✘ " };
-                d.text(&fit_text(d, &format!("{prefix}{}{}", rq.title, tag), pw - 20.0), [px + 10.0, y + 3.0], rcol, false);
-                y += 19.0;
+                d.text(
+                    &fit_text(d, &format!("{prefix}{}{}", rq.title, tag), pw - 18.0),
+                    [px + 8.0, y + 2.5],
+                    rcol,
+                    false,
+                );
+                y += 17.0;
             }
         }
-        if y + 12.0 <= limit_y {
+        if y + 11.0 <= limit_y {
             let rw = format!("奖励：{}", reward_text(q));
-            d.text(&fit_text(d, &rw, pw - 14.0), [px + 7.0, y], COL_ACCENT, false);
+            d.text(&fit_text(d, &rw, pw - 12.0), [px + 6.0, y], COL_ACCENT, false);
         }
     });
 
-    // 追踪按钮与关闭按钮
+    // 追踪按钮
     let can_track = matches!(status, QuestStatus::Unlocked | QuestStatus::Active);
+    let is_tracked = st.tracked_index() == Some(qi);
     let track_label = match status {
         QuestStatus::Completed => "已完成",
-        QuestStatus::Locked => "缺前置（点我看原因）",
+        QuestStatus::Locked => "缺前置（点看原因）",
         _ => {
-            if st.tracked_index() == Some(qi) { "正在追踪" } else { "追踪此任务" }
+            if is_tracked { "正在追踪" } else { "追踪此任务" }
         }
     };
     draw_btn(
         draw,
         track_rect,
         track_label,
-        hit(track_rect, m[0], m[1]) || (can_track && st.tracked_index() == Some(qi)),
-        can_track && st.tracked_index() == Some(qi),
+        hit(track_rect, m[0], m[1]) || (can_track && is_tracked),
+        can_track && is_tracked,
         if can_track { COL_BTN } else { 0xFF2A2F3A },
     );
-    draw_btn(draw, close_rect, "关闭", hit(close_rect, m[0], m[1]), false, COL_BTN_RED);
-    let _ = host;
 
     with_ui(|u| {
         u.detail_panel_rect = panel_rect;
@@ -1766,3 +2106,4 @@ fn draw_detail_panel(
         u.detail_req_rows = detail_req_rows;
     });
 }
+

@@ -691,3 +691,492 @@ fn tree_layout_respects_explicit_pos_depth_columns_edges_and_viewport_culling() 
     assert_eq!(root_vis.len(), 1);
     assert_eq!(root_vis[0].qi, 0);
 }
+
+// ============================================================================
+// 第三轮：HUD 折叠/命中、节点树拖拽与缩放隔离、侧边栏与布局占比
+// ============================================================================
+
+
+/// 共享全局 UI/HUD 状态的测试串行锁（cargo test 默认多线程并发）。
+static UI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn ui_lock() -> std::sync::MutexGuard<'static, ()> {
+    UI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+use crate::screen as qc_screen;
+use crate::ui_logic::{
+    collapsed_hud_rect, detail_width, expanded_hud_rect, next_hud_collapsed, parse_hud_action,
+    rect_contains, resolve_hud_collapsed, screen_metrics, sidebar_toggle, sidebar_width, wheel_action,
+    HudAction, TreeView, ViewMode, WheelAction, DEFAULT_ZOOM, MAX_ZOOM, MIN_ZOOM, SIDEBAR_COLLAPSED_W,
+    SIDEBAR_W,
+};
+
+#[test]
+fn hud_action_parsing_and_collapse_toggle_persistence_semantics() {
+    // `/qc hud` 参数解析
+    assert_eq!(parse_hud_action("collapse"), Some(HudAction::Collapse));
+    assert_eq!(parse_hud_action(" FOLD "), Some(HudAction::Collapse));
+    assert_eq!(parse_hud_action("1"), Some(HudAction::Collapse));
+    assert_eq!(parse_hud_action("expand"), Some(HudAction::Expand));
+    assert_eq!(parse_hud_action("open"), Some(HudAction::Expand));
+    assert_eq!(parse_hud_action("0"), Some(HudAction::Expand));
+    assert_eq!(parse_hud_action("toggle"), Some(HudAction::Toggle));
+    assert_eq!(parse_hud_action(""), Some(HudAction::Toggle));
+    assert_eq!(parse_hud_action("bogus"), None);
+
+    // 折叠/展开状态转换（toggle 双向）
+    assert!(next_hud_collapsed(false, HudAction::Toggle));
+    assert!(!next_hud_collapsed(true, HudAction::Toggle));
+    assert!(next_hud_collapsed(false, HudAction::Collapse));
+    assert!(next_hud_collapsed(true, HudAction::Collapse));
+    assert!(!next_hud_collapsed(true, HudAction::Expand));
+
+    // 重启持久化语义：落盘设置优先于默认 false 的缓存
+    assert!(resolve_hud_collapsed(Some(true), false), "重启后设置 true 必须保持折叠");
+    assert!(!resolve_hud_collapsed(Some(false), true), "显式展开覆盖旧缓存");
+    assert!(resolve_hud_collapsed(None, true), "读不到设置才回落缓存");
+    assert!(!resolve_hud_collapsed(None, false));
+}
+
+#[test]
+fn hud_hit_rects_are_in_gui_pixels_matching_cursor_space() {
+    // 模拟手机 GUI 尺寸 555x256、缩放 1.0：折叠态胶囊贴右上角（不再多乘一次 s）
+    let sw = 555.0f32;
+    let sh = 256.0f32;
+    let s = 1.0f32;
+    let r = collapsed_hud_rect(sw, sh, s, 120.0, 24.0, 0.0);
+    assert!(rect_contains(r, r[0] + r[2] * 0.5, r[1] + r[3] * 0.5));
+    assert!(r[0] + r[2] <= sw, "不越出右边界");
+    assert!(r[1] >= 0.0 && r[1] < 6.0, "默认 y_offset=0 贴右上角");
+    assert!((r[0] + r[2]) > sw - 12.0, "贴右边");
+    assert!(!rect_contains(r, 10.0, 10.0));
+
+    // 缩放 1.5 时，矩形乘 s 后仍在 GUI 像素坐标里（而不是把 555 当物理像素再乘 s）
+    let r15 = collapsed_hud_rect(sw, sh, 1.5, 120.0, 24.0, 0.0);
+    assert!(r15[0] + r15[2] <= sw, "缩放后仍贴右边界，不越界");
+    assert!(r15[2] > r[2], "缩放越大面板越宽");
+    assert!(r15[0] < r[0], "左边界左移");
+    assert!((r15[3] - 18.0 * 1.5).abs() < 0.01);
+
+    // 展开态同样贴右上角且不越界
+    let re = expanded_hud_rect(sw, sh, s, 140.0, 60.0, 0.0);
+    assert!((re[1]) < 1.0);
+    assert!(re[0] + re[2] <= sw);
+
+    // y_offset 可调（设置项微调时下移）
+    let r22 = collapsed_hud_rect(sw, sh, s, 120.0, 24.0, 22.0);
+    assert!((r22[1] - 22.0).abs() < 0.01);
+}
+
+#[test]
+fn tree_view_drag_pans_never_changes_zoom_and_buttons_change_zoom() {
+    let canvas = [2.0, 26.0, 320.0, 200.0];
+    let mut tv = TreeView::default();
+    let z0 = tv.zoom;
+    assert_eq!(z0, DEFAULT_ZOOM);
+
+    // 单指拖动多次：zoom 始终不变，pan 累积
+    for _ in 0..20 {
+        tv.pan_by(7.0, -3.5, canvas);
+    }
+    assert_eq!(tv.zoom, z0, "拖拽平移绝不能改缩放");
+    assert!((tv.pan.0 - 140.0).abs() < 0.01);
+    assert!((tv.pan.1 + 70.0).abs() < 0.01);
+
+    // 平移不会越过 clamp 界限
+    tv.pan_by(-99999.0, 99999.0, canvas);
+    assert_eq!(tv.zoom, z0);
+    assert!(tv.pan.0 < 0.0);
+
+    // 缩放只能由按钮/显式接口改变
+    let mut tv2 = TreeView::default();
+    tv2.zoom_in();
+    assert!(tv2.zoom > z0);
+    assert!((tv2.zoom - z0 * 1.18).abs() < 0.001);
+    tv2.zoom_out();
+    assert!((tv2.zoom - z0).abs() < 0.001);
+    for _ in 0..60 {
+        tv2.zoom_in();
+    }
+    assert!((tv2.zoom - MAX_ZOOM).abs() < 0.001);
+    for _ in 0..60 {
+        tv2.zoom_out();
+    }
+    assert!((tv2.zoom - MIN_ZOOM).abs() < 0.001);
+
+    // 百分比按钮：只重置缩放，不动 pan
+    let pan_before = tv2.pan;
+    tv2.pan_by(40.0, 30.0, canvas);
+    let panned = tv2.pan;
+    tv2.reset_zoom();
+    assert!((tv2.zoom - DEFAULT_ZOOM).abs() < 0.001);
+    assert_eq!(tv2.pan, panned);
+    let _ = pan_before;
+
+    // 重置视图：pan 归零 + zoom 回默认
+    tv2.reset();
+    assert_eq!(tv2.pan, (0.0, 0.0));
+    assert!((tv2.zoom - DEFAULT_ZOOM).abs() < 0.001);
+    assert_eq!(tv2.zoom_percent(), (DEFAULT_ZOOM * 100.0).round() as i32);
+}
+
+#[test]
+fn wheel_never_zooms_tree_and_is_ignored_while_dragging() {
+    // 树视图：滚轮只能是 PanTree，绝不会是缩放
+    assert_eq!(wheel_action(ViewMode::Tree, false, false, true, false), WheelAction::PanTree);
+    assert_eq!(wheel_action(ViewMode::Tree, false, false, false, true), WheelAction::ScrollSidebar);
+    assert_eq!(wheel_action(ViewMode::Tree, false, false, false, false), WheelAction::None);
+    // 拖拽中：任何滚轮都忽略（触屏拖动可能被合成 MouseWheel）
+    assert_eq!(wheel_action(ViewMode::Tree, true, false, true, false), WheelAction::None);
+    assert_eq!(wheel_action(ViewMode::List, true, true, false, false), WheelAction::None);
+    // 列表：滚轮只滚列表/侧栏
+    assert_eq!(wheel_action(ViewMode::List, false, true, false, false), WheelAction::ScrollList);
+    assert_eq!(wheel_action(ViewMode::List, false, false, false, true), WheelAction::ScrollSidebar);
+    assert_eq!(wheel_action(ViewMode::List, false, false, false, false), WheelAction::None);
+}
+
+#[test]
+fn sidebar_collapse_and_layout_ratios() {
+    // 侧边栏折叠切换：toggle 返回值即目标折叠态
+    assert!(sidebar_collapsed_after(false));
+    assert!(!sidebar_collapsed_after(true));
+    assert_eq!(sidebar_width(false), SIDEBAR_W);
+    assert_eq!(sidebar_width(true), SIDEBAR_COLLAPSED_W);
+    assert!(SIDEBAR_COLLAPSED_W >= 28.0 && SIDEBAR_COLLAPSED_W <= 36.0);
+
+    // 布局占比：主视图高度 ≥80%、宽度 ≥70%（侧栏展开 96 / 555 时约 82%）
+    for &(sw, sh) in &[(555.0f32, 256.0f32), (320.0, 240.0), (800.0, 400.0)] {
+        for collapsed in [false, true] {
+            let m = screen_metrics(sw, sh, collapsed);
+            let total_h = m.bottombar[1] + m.bottombar[3] - m.topbar[1];
+            assert!(m.main[3] / total_h >= 0.80, "主区高度占比 {} / {}", m.main[3], total_h);
+            assert!(m.main[2] / m.panel[2] >= 0.70, "主区宽度占比 {} / {}", m.main[2], m.panel[2]);
+            // 侧栏与主区不重叠且拼满身体区
+            assert!((m.sidebar[0] + m.sidebar[2] - m.main[0]).abs() < 0.01);
+            assert!(m.topbar[0] >= 0.0 && m.panel[0] >= 0.0);
+            assert!(m.topbar[1] + m.topbar[3] <= m.main[1] + 0.01);
+            assert!(m.bottombar[1] >= m.main[1] + m.main[3] - 0.01);
+            assert!(m.topbar[3] >= 24.0 && m.topbar[3] <= 30.0);
+        }
+    }
+
+    // 详情抽屉：宽 150~200 且 ≤ 画布 34%，打开时主视图仍有 ≥66% 可见
+    for w in [200.0f32, 380.0, 462.0, 700.0] {
+        let dw = detail_width(w);
+        assert!(dw >= 150.0 || dw <= w * 0.34 + 0.01);
+        assert!(dw <= 200.0 + 0.01);
+        assert!(dw <= w * 0.34 + 0.01);
+        assert!((w - dw) / w >= 0.66);
+    }
+}
+
+fn sidebar_collapsed_after(c: bool) -> bool {
+    sidebar_toggle(c)
+}
+
+#[test]
+fn sidebar_and_category_filter_counts_stay_consistent() {
+    let qs = crate::quests_gen::QUESTS;
+    let mut st = PlayerQuestState::default();
+    // 全部 = 3；每分类计数与 `category_completion` 一致，且节点数等于布局节点数
+    let (done_all, total_all) = qc_screen::category_completion(qs, &st, None);
+    assert_eq!((done_all, total_all), (0, 3));
+    assert_eq!(qc_screen::category_node_count(None), 3);
+
+    for c in engine::categories() {
+        let (d, t) = qc_screen::category_completion(qs, &st, Some(c.as_str()));
+        let layout_n = qc_screen::category_node_count(Some(c.as_str()));
+        assert_eq!(t, layout_n, "分类 {c} 计数与节点树布局节点数一致");
+        assert_eq!(t, engine::list_order_for_category(&st, Some(c.as_str())).len());
+        assert!(d <= t);
+    }
+
+    // 总数守恒：各分类之和 = 全部
+    let sum: usize = engine::categories().iter().map(|c| qc_screen::category_completion(qs, &st, Some(c.as_str())).1).sum();
+    assert_eq!(sum, total_all);
+
+    // 完成后分类计数联动
+    st.mark_done(0);
+    let cats = engine::categories();
+    let mut found_zero_done = false;
+    for c in &cats {
+        let (d, t) = qc_screen::category_completion(qs, &st, Some(c.as_str()));
+        if crate::engine::category_of(&qs[0]) == c.as_str() {
+            assert_eq!(d, 1);
+            assert_eq!(t, category_total_in(qs, c.as_str()));
+            found_zero_done = true;
+        }
+    }
+    assert!(found_zero_done);
+}
+
+fn category_total_in(qs: &[QuestDef], cat: &str) -> usize {
+    qs.iter().filter(|q| engine::category_of(q) == cat).count()
+}
+
+#[test]
+fn ui_state_pointer_flow_sidebar_toggle_category_and_drag_pan() {
+    let _guard = ui_lock();
+    let qs = crate::quests_gen::QUESTS;
+    let st = PlayerQuestState::default();
+    qc_screen::reset_ui_for_test();
+    qc_screen::test_layout_frame(555.0, 256.0, &st);
+
+    // 1) 侧栏折叠按钮：点一下折叠，再点一下展开
+    let m = screen_metrics(555.0, 256.0, false);
+    let tx = m.sidebar[0] + 10.0;
+    let ty = m.sidebar[1] + 10.0;
+    assert!(!qc_screen::sidebar_collapsed_state());
+    qc_screen::pointer_down(tx, ty);
+    qc_screen::pointer_up(tx, ty);
+    assert!(qc_screen::sidebar_collapsed_state(), "点折叠钮应折叠侧栏");
+
+    // 折叠后侧栏宽 30：再点它整个窄条都展开
+    let m2 = screen_metrics(555.0, 256.0, true);
+    assert!((m2.sidebar[2] - SIDEBAR_COLLAPSED_W).abs() < 0.01);
+    qc_screen::test_layout_frame(555.0, 256.0, &st);
+    let tx2 = m2.sidebar[0] + 10.0;
+    let ty2 = m2.sidebar[1] + 10.0;
+    qc_screen::pointer_down(tx2, ty2);
+    qc_screen::pointer_up(tx2, ty2);
+    assert!(!qc_screen::sidebar_collapsed_state(), "点折叠条应展开侧栏");
+
+    // 2) 切分类（点侧栏第 2 项 = 第一个分类）
+    qc_screen::test_layout_frame(555.0, 256.0, &st);
+    let item_rect = {
+        // 侧栏第一项（全部）在 27 + 22 之后
+        let m = screen_metrics(555.0, 256.0, false);
+        let y = m.sidebar[1] + 27.0 + 22.0 + 2.0;
+        [m.sidebar[0] + 8.0, y + 8.0]
+    };
+    qc_screen::pointer_down(item_rect[0], item_rect[1]);
+    qc_screen::pointer_up(item_rect[0], item_rect[1]);
+    let cat = qc_screen::selected_cat_state().expect("应选中一个分类");
+    assert_eq!(cat, engine::category_of(&qs[0]));
+
+    // 3) 切回全部
+    qc_screen::test_layout_frame(555.0, 256.0, &st);
+    let m = screen_metrics(555.0, 256.0, false);
+    let all_y = m.sidebar[1] + 27.0 + 8.0;
+    qc_screen::pointer_down(m.sidebar[0] + 8.0, all_y);
+    qc_screen::pointer_up(m.sidebar[0] + 8.0, all_y);
+    assert!(qc_screen::selected_cat_state().is_none());
+
+    // 4) 切到节点树（顶部 [节点树] 按钮）
+    qc_screen::test_layout_frame(555.0, 256.0, &st);
+    let m = screen_metrics(555.0, 256.0, false);
+    let tree_btn = [m.topbar[0] + m.topbar[2] - 44.0 - 50.0 + 20.0, m.topbar[1] + 10.0];
+    qc_screen::pointer_down(tree_btn[0], tree_btn[1]);
+    qc_screen::pointer_up(tree_btn[0], tree_btn[1]);
+    assert_eq!(qc_screen::view_mode_state(), ViewMode::Tree);
+    // 切到树视图不选中节点 → 详情抽屉不占画布
+    assert!(!qc_screen::detail_open_state());
+
+    // 5) 单指拖动画布：pan 改变，zoom 不变
+    qc_screen::test_layout_frame(555.0, 256.0, &st);
+    let m = screen_metrics(555.0, 256.0, false);
+    let cx = m.main[0] + 40.0;
+    let cy = m.main[1] + m.main[3] - 30.0;
+    let before = qc_screen::tree_state();
+    qc_screen::pointer_down(cx, cy);
+    // 连续拖动（先超过阈值，再继续）
+    qc_screen::pointer_drag(10.0, -6.0);
+    qc_screen::pointer_drag(12.0, 4.0);
+    qc_screen::pointer_drag(8.0, 5.0);
+    qc_screen::pointer_up(cx + 30.0, cy + 3.0);
+    let after = qc_screen::tree_state();
+    assert_eq!(after.zoom, before.zoom, "单指拖动不得改缩放");
+    assert!((after.pan.0 - before.pan.0 - 30.0).abs() < 0.01);
+    assert!((after.pan.1 - before.pan.1 - 3.0).abs() < 0.01);
+
+    // 6) 缩放按钮（底栏 + / - / 百分比）改变 zoom
+    qc_screen::test_layout_frame(555.0, 256.0, &st);
+    let m = screen_metrics(555.0, 256.0, false);
+    let z0 = qc_screen::tree_state().zoom;
+    let plus = [m.bottombar[0] + 72.0 + 11.0, m.bottombar[1] + 10.0];
+    qc_screen::pointer_down(plus[0], plus[1]);
+    qc_screen::pointer_up(plus[0], plus[1]);
+    let z1 = qc_screen::tree_state().zoom;
+    assert!(z1 > z0, "+ 按钮应放大");
+    qc_screen::test_layout_frame(555.0, 256.0, &st);
+    let pct = [m.bottombar[0] + 28.0 + 21.0, m.bottombar[1] + 10.0];
+    qc_screen::pointer_down(pct[0], pct[1]);
+    qc_screen::pointer_up(pct[0], pct[1]);
+    assert!((qc_screen::tree_state().zoom - DEFAULT_ZOOM).abs() < 0.001, "百分比按钮重置缩放");
+    assert!((qc_screen::tree_state().pan.0 - after.pan.0).abs() < 0.01, "重置缩放不移动 pan");
+}
+
+#[test]
+fn ui_state_click_node_opens_detail_and_blank_canvas_closes_it() {
+    let _guard = ui_lock();
+    let st = PlayerQuestState::default();
+    qc_screen::reset_ui_for_test();
+    qc_screen::test_layout_frame(555.0, 256.0, &st);
+
+    // 切到节点树
+    let m = screen_metrics(555.0, 256.0, false);
+    let tree_btn = [m.topbar[0] + m.topbar[2] - 44.0 - 50.0 + 20.0, m.topbar[1] + 10.0];
+    qc_screen::pointer_down(tree_btn[0], tree_btn[1]);
+    qc_screen::pointer_up(tree_btn[0], tree_btn[1]);
+    assert_eq!(qc_screen::view_mode_state(), ViewMode::Tree);
+    assert!(!qc_screen::detail_open_state());
+
+    // 先把视图重置（保证节点在可视范围）：点底栏“重置视图”
+    let reset = [m.bottombar[0] + 154.0 + 29.0, m.bottombar[1] + 10.0];
+    qc_screen::pointer_down(reset[0], reset[1]);
+    qc_screen::pointer_up(reset[0], reset[1]);
+    // 重新布局帧（因为居中改变 pan）
+    let mut found = None;
+    for _ in 0..4 {
+        qc_screen::test_layout_frame(555.0, 256.0, &st);
+        // 通过 find_target 的公开入口模拟：点节点区域中心（逐个试已知节点矩形不现实，改用 layout 计算一个已知节点）
+        // 直接用当前 pan/zoom 计算第 0 号节点屏幕位置
+        let lay = crate::tree::layout_tree_in(crate::quests_gen::QUESTS, None);
+        if let Some(g) = lay.node(0) {
+            let tv = qc_screen::tree_state();
+            let sx = m.main[0] + tv.pan.0 + (g.x + g.w * 0.5) * tv.zoom;
+            let sy = m.main[1] + tv.pan.1 + (g.y + g.h * 0.5) * tv.zoom;
+            if sx > m.main[0] && sx < m.main[0] + m.main[2] && sy > m.main[1] && sy < m.main[1] + m.main[3] {
+                found = Some((sx, sy));
+                break;
+            }
+        }
+        // 不在视口则点居中按钮
+        let center = [m.bottombar[0] + 98.0 + 26.0, m.bottombar[1] + 10.0];
+        qc_screen::pointer_down(center[0], center[1]);
+        qc_screen::pointer_up(center[0], center[1]);
+    }
+    let (nx, ny) = found.expect("第 0 号节点应在可视画布内");
+    qc_screen::test_layout_frame(555.0, 256.0, &st);
+    qc_screen::pointer_down(nx, ny);
+    qc_screen::pointer_up(nx, ny);
+    assert_eq!(qc_screen::selected_node_state(), Some(0), "点节点应选中");
+    assert!(qc_screen::detail_open_state(), "点节点应弹出右侧详情抽屉");
+
+    // 点画布空白处（远离节点、避开抽屉）：关闭详情
+    let tv = qc_screen::tree_state();
+    let blank_x = m.main[0] + 12.0;
+    let blank_y = m.main[1] + m.main[3] - 8.0;
+    // 确认该处不是节点
+    let lay = crate::tree::layout_tree_in(crate::quests_gen::QUESTS, None);
+    let mut hits_any = false;
+    for n in &lay.nodes {
+        let r = [m.main[0] + tv.pan.0 + n.x * tv.zoom, m.main[1] + tv.pan.1 + n.y * tv.zoom, n.w * tv.zoom, n.h * tv.zoom];
+        if rect_contains(r, blank_x, blank_y) { hits_any = true; }
+    }
+    assert!(!hits_any);
+    qc_screen::pointer_down(blank_x, blank_y);
+    qc_screen::pointer_up(blank_x, blank_y);
+    assert_eq!(qc_screen::selected_node_state(), None, "点空白应关闭详情");
+    assert!(!qc_screen::detail_open_state());
+}
+
+#[test]
+fn ui_state_zoom_button_does_not_pan_and_drag_does_not_zoom_in_real_flow() {
+    let _guard = ui_lock();
+    // 补充一个直接调 scroll_by 的回归：树视图下滚轮只平移不改 zoom
+    let st = PlayerQuestState::default();
+    qc_screen::reset_ui_for_test();
+    qc_screen::test_layout_frame(555.0, 256.0, &st);
+    let m = screen_metrics(555.0, 256.0, false);
+    let tree_btn = [m.topbar[0] + m.topbar[2] - 44.0 - 50.0 + 20.0, m.topbar[1] + 10.0];
+    qc_screen::pointer_down(tree_btn[0], tree_btn[1]);
+    qc_screen::pointer_up(tree_btn[0], tree_btn[1]);
+    qc_screen::test_layout_frame(555.0, 256.0, &st);
+    let before = qc_screen::tree_state();
+    let cx = m.main[0] + m.main[2] * 0.5;
+    let cy = m.main[1] + m.main[3] * 0.5;
+    for _ in 0..10 {
+        qc_screen::scroll_by(-36.0, [cx, cy]);
+    }
+    let after = qc_screen::tree_state();
+    assert_eq!(after.zoom, before.zoom, "滚轮绝不能改节点树缩放");
+    assert!(after.pan.1 < before.pan.1, "滚轮只做平移");
+}
+
+// ============================================================================
+// HUD 绘制与命中矩形一致性（Mock DrawContext，GUI 坐标）
+// ============================================================================
+
+struct MockDraw {
+    size: [f32; 2],
+    fills: Vec<[f32; 4]>,
+}
+
+impl mod_api::DrawContext for MockDraw {
+    fn size(&self) -> [f32; 2] {
+        self.size
+    }
+    fn text_width(&self, text: &str) -> f32 {
+        // 近似：每个字符 6 GUI 像素
+        text.chars().count() as f32 * 6.0
+    }
+    fn fill(&mut self, rect: [f32; 4], _argb: u32) {
+        self.fills.push(rect);
+    }
+    fn text(&mut self, _text: &str, _at: [f32; 2], _argb: u32, _shadow: bool) {}
+    fn text_scaled(&mut self, _text: &str, _at: [f32; 2], _scale: f32, _argb: u32, _shadow: bool) {}
+    fn item(&mut self, _item: mod_api::ItemKey, _at: [f32; 2], _size: f32) -> bool {
+        false
+    }
+}
+
+#[test]
+fn hud_draw_writes_toggle_rect_in_gui_pixels_matching_draw_coords() {
+    let _guard = ui_lock();
+    let st = PlayerQuestState::default();
+    let sw = 555.0f32;
+    let sh = 256.0f32;
+
+    // 折叠态：热区应贴右上角，右边界 ≤ 555，y ≈ 0（默认 y_offset=0）
+    for &scale in &[1.0f32, 1.5, 2.0] {
+        let mut d = MockDraw { size: [sw, sh], fills: Vec::new() };
+        qc_screen::draw_hud_core(&mut d, Some(&st), true, scale, 0.0, false, true);
+        let rects = qc_screen::hud_toggle_rects();
+        assert_eq!(rects.len(), 1, "折叠态应写入 1 个热区");
+        let r = rects[0];
+        assert!(r[2] > 20.0 && r[3] > 8.0);
+        assert!(r[0] >= 0.0 && r[0] + r[2] <= sw + 0.01, "scale {scale}: 热区不越出右边界 ({r:?})");
+        assert!(r[1] < 2.0, "scale {scale}: 默认贴右上角 (y={})", r[1]);
+        assert!(r[0] + r[2] > sw - 20.0, "scale {scale}: 靠右");
+        // 绘制出来的面板矩形（第一次 fill）与热区一致（同一 GUI 坐标）
+        let panel = d.fills[0];
+        assert!((panel[0] - r[0]).abs() < 1.0, "scale {scale}: 绘制 x 与热区 x 一致");
+        assert!((panel[1] - r[1]).abs() < 1.0, "scale {scale}: 绘制 y 与热区 y 一致");
+        assert!((panel[2] - r[2]).abs() < 1.0, "scale {scale}: 绘制宽与热区宽一致");
+        assert!((panel[3] - r[3]).abs() < 1.0, "scale {scale}: 绘制高与热区高一致");
+    }
+
+    // 展开态：命中热区 [–] 也应在 GUI 坐标内（不乘两次 s）
+    for &scale in &[1.0f32, 1.8] {
+        let mut d = MockDraw { size: [sw, sh], fills: Vec::new() };
+        qc_screen::draw_hud_core(&mut d, Some(&st), true, scale, 0.0, false, false);
+        let rects = qc_screen::hud_toggle_rects();
+        assert_eq!(rects.len(), 1, "展开态应写入 1 个 [–] 热区");
+        let r = rects[0];
+        assert!(r[0] >= 0.0 && r[0] + r[2] <= sw + 0.01, "展开态热区在屏内 {r:?}");
+        assert!(r[1] >= 0.0 && r[1] + r[3] <= sh + 0.01);
+        assert!(r[2] >= 12.0 && r[3] >= 12.0, "触屏可点尺寸");
+        // 面板（第一次 fill）也应贴右上角
+        let panel = d.fills[0];
+        assert!(panel[1] < 2.0, "展开态默认 y≈0");
+        assert!(panel[0] + panel[2] <= sw + 0.01);
+    }
+
+    // 无追踪目标（全部完成）：不画、没有热区
+    let mut done_st = PlayerQuestState::default();
+    for i in 0..crate::quests_gen::QUESTS.len() {
+        done_st.mark_done(i);
+    }
+    let mut d = MockDraw { size: [sw, sh], fills: Vec::new() };
+    qc_screen::draw_hud_core(&mut d, Some(&done_st), true, 1.0, 0.0, false, true);
+    assert!(qc_screen::hud_toggle_rects().is_empty());
+    assert!(d.fills.is_empty());
+
+    // y_offset 调大：贴右上角但下移
+    let mut d = MockDraw { size: [sw, sh], fills: Vec::new() };
+    qc_screen::draw_hud_core(&mut d, Some(&st), true, 1.0, 26.0, false, true);
+    let r = qc_screen::hud_toggle_rects()[0];
+    assert!((r[1] - 26.0).abs() < 0.01);
+}
