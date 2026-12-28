@@ -65,6 +65,8 @@ macro_rules! qdef {
             category: $cat,
             priority: $prio,
             pos: $pos,
+            branch: "",
+            optional: false,
             requires: $reqs,
             objectives: &[ObjectiveDef {
                 kind: $kind,
@@ -82,9 +84,9 @@ macro_rules! qdef {
 // ============================================================================
 
 #[test]
-fn completing_step1_yields_1_of_3_unlocked_step2_3_and_tracking_jumps_to_step2() {
+fn completing_step1_yields_1_of_7_unlocked_step2_3_and_tracking_jumps_to_step2() {
     let qs = engine::quests();
-    assert_eq!(qs.len(), 3);
+    assert_eq!(qs.len(), 7, "第四轮示例扩到 7 个（主线 + 战斗/探索支线 + 可选汇合）");
 
     let mut st = PlayerQuestState::default();
     // 初始：0/3，step2 / step3 未解锁
@@ -207,7 +209,7 @@ fn ids_with_or_without_namespace_are_equivalent_everywhere() {
             icon: "minecraft:oak_log",
             category: "default",
             priority: 0,
-            pos: None,
+            branch: "", optional: false, pos: None,
             requires: &[],
             objectives: &[ObjectiveDef { kind: ObjKind::Collect, patterns: &["minecraft:oak_log"], count: 2, label: "原木" }],
             rewards: &[],
@@ -220,7 +222,7 @@ fn ids_with_or_without_namespace_are_equivalent_everywhere() {
             icon: "minecraft:stone",
             category: "default",
             priority: 0,
-            pos: None,
+            branch: "", optional: false, pos: None,
             requires: &["collect_logs"],
             objectives: &[ObjectiveDef { kind: ObjKind::Break, patterns: &["minecraft:stone"], count: 3, label: "石头" }],
             rewards: &[],
@@ -233,7 +235,7 @@ fn ids_with_or_without_namespace_are_equivalent_everywhere() {
             icon: "minecraft:rotten_flesh",
             category: "default",
             priority: 0,
-            pos: None,
+            branch: "", optional: false, pos: None,
             requires: &["questcore:collect_logs"],
             objectives: &[ObjectiveDef { kind: ObjKind::Kill, patterns: &["minecraft:zombie"], count: 5, label: "僵尸" }],
             rewards: &[],
@@ -406,7 +408,7 @@ fn auto_track_never_selects_locked_and_is_none_when_all_completed() {
             icon: "minecraft:paper",
             category: "default",
             priority: 10,
-            pos: None,
+            branch: "", optional: false, pos: None,
             requires: &[],
             objectives: &[ObjectiveDef { kind: ObjKind::Collect, patterns: &["minecraft:oak_log"], count: 1, label: "原木" }],
             rewards: &[],
@@ -419,7 +421,7 @@ fn auto_track_never_selects_locked_and_is_none_when_all_completed() {
             icon: "minecraft:paper",
             category: "default",
             priority: 999,
-            pos: None,
+            branch: "", optional: false, pos: None,
             requires: &["questcore:second_locked"],
             objectives: &[ObjectiveDef { kind: ObjKind::Collect, patterns: &["minecraft:oak_log"], count: 1, label: "原木" }],
             rewards: &[],
@@ -432,7 +434,7 @@ fn auto_track_never_selects_locked_and_is_none_when_all_completed() {
             icon: "minecraft:paper",
             category: "default",
             priority: 500,
-            pos: None,
+            branch: "", optional: false, pos: None,
             requires: &["questcore:low_unlocked"],
             objectives: &[ObjectiveDef { kind: ObjKind::Collect, patterns: &["minecraft:oak_log"], count: 1, label: "原木" }],
             rewards: &[],
@@ -459,13 +461,13 @@ fn auto_track_never_selects_locked_and_is_none_when_all_completed() {
     static CYCLE: &[QuestDef] = &[
         QuestDef {
             id: "questcore:a", order: 1, title: "a", desc: "", icon: "minecraft:paper",
-            category: "default", priority: 0, pos: None, requires: &["questcore:b"],
+            category: "default", priority: 0, branch: "", optional: false, pos: None, requires: &["questcore:b"],
             objectives: &[ObjectiveDef { kind: ObjKind::Collect, patterns: &["minecraft:oak_log"], count: 1, label: "" }],
             rewards: &[],
         },
         QuestDef {
             id: "questcore:b", order: 2, title: "b", desc: "", icon: "minecraft:paper",
-            category: "default", priority: 0, pos: None, requires: &["questcore:a"],
+            category: "default", priority: 0, branch: "", optional: false, pos: None, requires: &["questcore:a"],
             objectives: &[ObjectiveDef { kind: ObjKind::Collect, patterns: &["minecraft:oak_log"], count: 1, label: "" }],
             rewards: &[],
         },
@@ -861,14 +863,17 @@ fn sidebar_collapse_and_layout_ratios() {
         }
     }
 
-    // 详情抽屉：宽 150~200 且 ≤ 画布 34%，打开时主视图仍有 ≥66% 可见
+    // 详情抽屉（v4 加宽）：宽 176~210 自适应（手机画布 457 → 约 183，落在 180~210），
+    // 且 ≤ 画布 45%，打开时主视图仍有 ≥55% 可见。
     for w in [200.0f32, 380.0, 462.0, 700.0] {
         let dw = detail_width(w);
-        assert!(dw >= 150.0 || dw <= w * 0.34 + 0.01);
-        assert!(dw <= 200.0 + 0.01);
-        assert!(dw <= w * 0.34 + 0.01);
-        assert!((w - dw) / w >= 0.66);
+        assert!(dw <= 210.0 + 0.01, "w={w}: 详情宽上限 210 (实际 {dw})");
+        assert!(dw <= w * 0.45 + 0.01, "w={w}: 详情不超画布 45%");
+        assert!((w - dw) / w >= 0.55 - 0.01, "w={w}: 主视图至少 55% 可见");
     }
+    // 手机主画布宽 457（555 屏 - 96 侧栏 - 边距）→ 在 180~210 区间
+    let phone_dw = detail_width(457.0);
+    assert!(phone_dw >= 180.0 && phone_dw <= 210.0, "手机详情宽应在 180~210 之间，实际 {phone_dw}");
 }
 
 fn sidebar_collapsed_after(c: bool) -> bool {
@@ -881,8 +886,8 @@ fn sidebar_and_category_filter_counts_stay_consistent() {
     let mut st = PlayerQuestState::default();
     // 全部 = 3；每分类计数与 `category_completion` 一致，且节点数等于布局节点数
     let (done_all, total_all) = qc_screen::category_completion(qs, &st, None);
-    assert_eq!((done_all, total_all), (0, 3));
-    assert_eq!(qc_screen::category_node_count(None), 3);
+    assert_eq!((done_all, total_all), (0, 7));
+    assert_eq!(qc_screen::category_node_count(None), 7);
 
     for c in engine::categories() {
         let (d, t) = qc_screen::category_completion(qs, &st, Some(c.as_str()));
@@ -966,7 +971,8 @@ fn ui_state_pointer_flow_sidebar_toggle_category_and_drag_pan() {
     // 4) 切到节点树（顶部 [节点树] 按钮）
     qc_screen::test_layout_frame(555.0, 256.0, &st);
     let m = screen_metrics(555.0, 256.0, false);
-    let tree_btn = [m.topbar[0] + m.topbar[2] - 44.0 - 50.0 + 20.0, m.topbar[1] + 10.0];
+    let tr = crate::ui_logic::topbar_rects(m.topbar);
+    let tree_btn = [tr.tree[0] + tr.tree[2] * 0.5, tr.tree[1] + 10.0];
     qc_screen::pointer_down(tree_btn[0], tree_btn[1]);
     qc_screen::pointer_up(tree_btn[0], tree_btn[1]);
     assert_eq!(qc_screen::view_mode_state(), ViewMode::Tree);
@@ -1016,7 +1022,8 @@ fn ui_state_click_node_opens_detail_and_blank_canvas_closes_it() {
 
     // 切到节点树
     let m = screen_metrics(555.0, 256.0, false);
-    let tree_btn = [m.topbar[0] + m.topbar[2] - 44.0 - 50.0 + 20.0, m.topbar[1] + 10.0];
+    let tr = crate::ui_logic::topbar_rects(m.topbar);
+    let tree_btn = [tr.tree[0] + tr.tree[2] * 0.5, tr.tree[1] + 10.0];
     qc_screen::pointer_down(tree_btn[0], tree_btn[1]);
     qc_screen::pointer_up(tree_btn[0], tree_btn[1]);
     assert_eq!(qc_screen::view_mode_state(), ViewMode::Tree);
@@ -1080,7 +1087,8 @@ fn ui_state_zoom_button_does_not_pan_and_drag_does_not_zoom_in_real_flow() {
     qc_screen::reset_ui_for_test();
     qc_screen::test_layout_frame(555.0, 256.0, &st);
     let m = screen_metrics(555.0, 256.0, false);
-    let tree_btn = [m.topbar[0] + m.topbar[2] - 44.0 - 50.0 + 20.0, m.topbar[1] + 10.0];
+    let tr = crate::ui_logic::topbar_rects(m.topbar);
+    let tree_btn = [tr.tree[0] + tr.tree[2] * 0.5, tr.tree[1] + 10.0];
     qc_screen::pointer_down(tree_btn[0], tree_btn[1]);
     qc_screen::pointer_up(tree_btn[0], tree_btn[1]);
     qc_screen::test_layout_frame(555.0, 256.0, &st);
@@ -1088,7 +1096,7 @@ fn ui_state_zoom_button_does_not_pan_and_drag_does_not_zoom_in_real_flow() {
     let cx = m.main[0] + m.main[2] * 0.5;
     let cy = m.main[1] + m.main[3] * 0.5;
     for _ in 0..10 {
-        qc_screen::scroll_by(-36.0, [cx, cy]);
+        qc_screen::scroll_by(0.0, -36.0, [cx, cy]);
     }
     let after = qc_screen::tree_state();
     assert_eq!(after.zoom, before.zoom, "滚轮绝不能改节点树缩放");
@@ -1179,4 +1187,327 @@ fn hud_draw_writes_toggle_rect_in_gui_pixels_matching_draw_coords() {
     qc_screen::draw_hud_core(&mut d, Some(&st), true, 1.0, 26.0, false, true);
     let r = qc_screen::hud_toggle_rects()[0];
     assert!((r[1] - 26.0).abs() < 0.01);
+}
+
+// ============================================================================
+// 第四轮：水平平移、详情堆叠不重叠、奖励中文、分支泳道、金边与顶栏避让
+// ============================================================================
+
+#[test]
+fn tree_pan_applies_dx_and_dy_horizontally_vertically_and_diagonally_with_bounds() {
+    use crate::ui_logic::TreeView;
+    let canvas = [2.0, 26.0, 320.0, 200.0];
+    let content = [560.0, 420.0];
+
+    // 纯水平拖动：pan.x 变化，pan.y 不动（定位“只能上下平移”回归）
+    let mut tv = TreeView::default();
+    let z0 = tv.zoom;
+    tv.apply_pan(45.0, 0.0, canvas, content);
+    assert!((tv.pan.0 - 45.0).abs() < 0.01, "水平拖动必须改变 pan.x，实际 {}", tv.pan.0);
+    assert!(tv.pan.1.abs() < 0.01, "纯水平拖动 pan.y 保持不变");
+    assert_eq!(tv.zoom, z0, "平移不得改 zoom");
+
+    // 纯垂直拖动
+    let mut tv = TreeView::default();
+    tv.apply_pan(0.0, -30.0, canvas, content);
+    assert!(tv.pan.0.abs() < 0.01);
+    assert!((tv.pan.1 + 30.0).abs() < 0.01);
+
+    // 斜向拖动：dx/dy 同时生效
+    let mut tv = TreeView::default();
+    tv.apply_pan(12.0, -8.0, canvas, content);
+    assert!((tv.pan.0 - 12.0).abs() < 0.01);
+    assert!((tv.pan.1 + 8.0).abs() < 0.01);
+    assert_eq!(tv.zoom, z0);
+
+    // 边界：超大拖动被 clamp 到内容尺寸范围内，两轴都不会无穷大
+    tv.apply_pan(99999.0, 99999.0, canvas, content);
+    let lim_x = 560.0 * z0 + canvas[2];
+    let lim_y = 420.0 * z0 + canvas[3];
+    assert!(tv.pan.0 <= lim_x + 0.01 && tv.pan.0 > 0.0);
+    assert!(tv.pan.1 <= lim_y + 0.01 && tv.pan.1 > 0.0);
+    tv.apply_pan(-99999.0, -99999.0, canvas, content);
+    assert!(tv.pan.0 >= -lim_x - 0.01 && tv.pan.0 < 0.0);
+    assert!(tv.pan.1 >= -lim_y - 0.01 && tv.pan.1 < 0.0);
+
+    // 内容很小的旧 JSON（1 节点）：clamp 下限 300，不放任拖丢
+    let mut tiny = TreeView::default();
+    tiny.apply_pan(500.0, 500.0, canvas, [50.0, 50.0]);
+    let lim_tx = (50.0 * z0 + canvas[2]).max(300.0);
+    let lim_ty = (50.0 * z0 + canvas[3]).max(300.0);
+    assert!((tiny.pan.0 - lim_tx).abs() < 0.01, "clamp 到 内容*zoom+画布（下限 300）: {}", tiny.pan.0);
+    assert!((tiny.pan.1 - lim_ty).abs() < 0.01);
+
+    // 拖拽阈值仍为 7px 且不随平移改变 zoom
+    assert!((crate::ui_logic::DRAG_THRESHOLD - 7.0).abs() < 0.001);
+    assert_eq!(tv.zoom, z0);
+}
+
+#[test]
+fn detail_layout_stacks_items_without_overlap_and_keeps_title_two_lines_and_pri_separate() {
+    use crate::ui_logic::detail_layout;
+    let start = 100.0f32;
+    let limit = 350.0f32;
+    let lay = detail_layout(start, limit, 2, 3, 2, 3, true);
+    assert_eq!(lay.title_ys.len(), 2, "标题允许两行（不硬截断）");
+    assert!(lay.badge_y.is_some());
+    assert!(lay.pri_y.is_some(), "priority 星标独立一行");
+    assert_eq!(lay.desc_ys.len(), 3);
+    assert_eq!(lay.obj_ys.len(), 2);
+    assert!(lay.req_head_y.is_some());
+    assert_eq!(lay.req_ys.len(), 3);
+    assert!(lay.reward_y.is_some());
+
+    // 所有块按顺序严格递增，互不重叠（priority 星标与状态/分类行同行右对齐，不算单独一块）
+    let mut seq: Vec<f32> = Vec::new();
+    seq.extend(&lay.title_ys);
+    seq.push(lay.badge_y.unwrap());
+    assert_eq!(lay.pri_y, lay.badge_y, "priority 星标右对齐在状态行上（或独立一行），不得压描述");
+    seq.extend(&lay.desc_ys);
+    seq.extend(&lay.obj_ys);
+    seq.push(lay.req_head_y.unwrap());
+    seq.extend(&lay.req_ys);
+    seq.push(lay.reward_y.unwrap());
+    for w in seq.windows(2) {
+        assert!(w[1] > w[0] + 0.4, "详情项 y 必须严格递增无重叠: {} -> {}", w[0], w[1]);
+    }
+    // 星标在描述之上，不可能压描述
+    assert!(lay.pri_y.unwrap() < lay.desc_ys[0]);
+
+    // 空间不够时：后面的项直接不画（None），但绝不重叠、不越界
+    let tight = detail_layout(start, start + 60.0, 2, 3, 2, 2, true);
+    let mut all_tight: Vec<f32> = Vec::new();
+    all_tight.extend(&tight.title_ys);
+    if let Some(y) = tight.badge_y { all_tight.push(y); }
+    all_tight.extend(&tight.desc_ys);
+    all_tight.extend(&tight.obj_ys);
+    for w in all_tight.windows(2) {
+        assert!(w[1] > w[0] + 0.3);
+    }
+    assert!(all_tight.iter().all(|&y| y < start + 60.0 + 12.0));
+    // 空间够时奖励行出现；挤不下时 reward 为 None
+    assert!(tight.reward_y.is_none() || tight.reward_y.unwrap() + 13.0 <= start + 60.0 + 0.01);
+}
+
+#[test]
+fn reward_text_uses_chinese_names_and_xp_format() {
+    // 通过真实示例任务检查：第一步奖励 bread×4 + 经验20 → “面包×4、经验20”
+    let qs = crate::quests_gen::QUESTS;
+    let q0 = qs.iter().find(|q| q.id == "questcore:collect_logs").unwrap();
+    let t0 = qc_screen::reward_text(q0);
+    assert!(t0.contains("面包×4"), "奖励用中文名: {t0}");
+    assert!(t0.contains("经验20"), "经验格式: {t0}");
+    assert!(!t0.contains("minecraft:") && !t0.contains("bread"), "不暴露英文 id: {t0}");
+    let q1 = qs.iter().find(|q| q.id == "questcore:mine_stone").unwrap();
+    assert!(qc_screen::reward_text(q1).contains("火把×8"));
+    let q2 = qs.iter().find(|q| q.id == "questcore:kill_zombies").unwrap();
+    assert_eq!(qc_screen::reward_text(q2), "经验50");
+    // 新增示例里也覆盖了 apple / arrow / iron_ingot / stone_pickaxe 目标
+    let all_rewards: String = qs.iter().map(qc_screen::reward_text).collect::<Vec<_>>().join(" | ");
+    assert!(all_rewards.contains("苹果×2"), "{all_rewards}");
+    assert!(all_rewards.contains("箭×16"), "{all_rewards}");
+    assert!(all_rewards.contains("铁锭×2"), "{all_rewards}");
+    // 未知 id 回退短 id（不丢信息）
+    assert_eq!(crate::names::name_zh("mymod:weird_thing"), "weird_thing");
+}
+
+#[test]
+fn branch_lanes_layout_never_overlaps_and_marks_optional_and_cross_branch_edges() {
+    use crate::quest::lane_of;
+    let qs = crate::quests_gen::QUESTS;
+    // 示例结构：含 main / combat / explore / merge 四个分支，至少两条可选支线
+    let mut branches: Vec<&str> = qs.iter().map(|q| q.branch).collect();
+    branches.sort();
+    branches.dedup();
+    for b in ["main", "combat", "explore", "merge"] {
+        assert!(branches.contains(&b), "示例应包含分支 {b}，实际 {branches:?}");
+    }
+    assert!(qs.iter().filter(|q| q.optional).count() >= 2, "至少 2 个可选支线任务");
+    assert_eq!(qs.len(), 7);
+
+    let lay = layout_tree_in(qs, None);
+    assert_eq!(lay.nodes.len(), 7);
+    // 没有任何节点重叠
+    for (i, a) in lay.nodes.iter().enumerate() {
+        for b in lay.nodes.iter().skip(i + 1) {
+            let ov = a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+            assert!(!ov, "节点 {} 与 {} 重叠: {:?} vs {:?}", a.qi, b.qi, a, b);
+        }
+    }
+    // 分支泳道：不同分支基线 y 不同（main < combat < explore < merge，从上到下）
+    let y_of = |id: &str| {
+        let qi = find_quest(qs, id).unwrap();
+        lay.node(qi).unwrap().y
+    };
+    assert!(y_of("collect_logs") < y_of("kill_zombies"), "主线应在战斗支线上方");
+    assert!(y_of("kill_zombies") < y_of("explore_cave"), "战斗支线应在探索支线上方");
+    assert!(y_of("explore_cave") < y_of("make_pickaxe"), "汇合应在最下方");
+    // 同分支不同深度：按前置深度向右分列
+    let x_main_1 = lay.node(find_quest(qs, "collect_logs").unwrap()).unwrap().x;
+    let x_main_2 = lay.node(find_quest(qs, "mine_stone").unwrap()).unwrap().x;
+    assert!(x_main_2 > x_main_1 + NODE_W, "第二步应在第一步右侧");
+    // 分支标签
+    assert_eq!(crate::quest::branch_label("main"), "主线");
+    assert_eq!(crate::quest::branch_label("combat"), "战斗支线");
+    assert_eq!(crate::quest::branch_label("merge"), "汇合");
+    assert_eq!(lane_of(&qs[0]), "main");
+    // 边：可选支线目标边标记 optional；跨分支边标记 cross_branch（汇合任务的 combat 前置）
+    let opt_edges = lay.edges.iter().filter(|e| e.optional).count();
+    assert!(opt_edges >= 2, "可选支线进边应标记 optional: {opt_edges}");
+    let cross: Vec<_> = lay.edges.iter().filter(|e| e.cross_branch).collect();
+    assert!(!cross.is_empty(), "汇合任务应有跨分支前置边");
+    // 内容包围盒用于 clamp（大于最小 300，且覆盖最右/最下节点）
+    let cs = lay.content_size();
+    let max_x = lay.nodes.iter().map(|n| n.x + n.w).fold(0.0f32, f32::max);
+    let max_y = lay.nodes.iter().map(|n| n.y + n.h).fold(0.0f32, f32::max);
+    assert!(cs[0] >= max_x && cs[1] >= max_y && cs[0] >= 300.0 && cs[1] >= 300.0);
+
+    // 分类筛选：只输出该分类节点，但标签/分支信息不变
+    let lay_combat = layout_tree_in(qs, Some("combat"));
+    assert!(lay_combat.nodes.iter().all(|n| engine::category_of(&qs[n.qi]) == "combat"));
+    let lay_explore = layout_tree_in(qs, Some("explore"));
+    assert!(lay_explore.nodes.iter().all(|n| engine::category_of(&qs[n.qi]) == "explore"));
+    for (i, a) in lay_explore.nodes.iter().enumerate() {
+        for b in lay_explore.nodes.iter().skip(i + 1) {
+            let ov = a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+            assert!(!ov);
+        }
+    }
+}
+
+#[test]
+fn legacy_json_without_branch_keeps_position_based_layout() {
+    static OLD: &[QuestDef] = &[
+        qdef!("questcore:a", 10, "survival", 100, Some((40, 140)), &[], 5, ObjKind::Collect),
+        qdef!("questcore:b", 20, "explore", 80, None, &["questcore:a"], 5, ObjKind::Collect),
+    ];
+    // 旧 JSON 无 branch → 空串，lane_of 退回分类
+    assert_eq!(OLD[0].branch, "");
+    assert!(!OLD[0].optional);
+    assert_eq!(crate::quest::branch_label(""), "");
+    assert_eq!(crate::quest::lane_of(&OLD[0]), "survival");
+    let lay = layout_tree_in(OLD, None);
+    assert_eq!(lay.node(0).map(|n| (n.x, n.y)), Some((40.0, 140.0)), "显式 position 仍原样生效");
+    let nb = lay.node(1).unwrap();
+    assert!(nb.x > 40.0 + NODE_W, "无 position 旧节点按深度分列");
+    assert_eq!(lay.edges.len(), 1);
+    assert!(!lay.edges[0].optional);
+}
+
+#[test]
+fn topbar_buttons_inset_from_touch_back_and_selected_node_kept_out_of_detail_drawer() {
+    use crate::ui_logic::{ensure_rect_visible, selected_outline_rect, topbar_rects, tree_clip_rect, TOUCH_BACK_INSET, SELECTED_BORDER_W};
+
+    // 顶栏：关闭按钮右缘距屏幕右边至少 TOUCH_BACK_INSET（触控 HUD 的 Back 在 right-53..right-3）
+    let tb = [2.0, 2.0, 551.0, 24.0];
+    let tr = topbar_rects(tb);
+    let close_right = tr.close[0] + tr.close[2];
+    let screen_right = tb[0] + tb[2];
+    assert!(screen_right - close_right >= TOUCH_BACK_INSET - 0.01, "关闭按钮必须避开右上角 Back: 右缘 {close_right}, 屏右 {screen_right}");
+    // Back 占 [screen_right-53, screen_right-3]：关闭与它无重叠
+    assert!(close_right <= screen_right - 53.0 + 0.01, "关闭按钮不得与 Back 文字重叠");
+    // 三个按钮按顺序排列不重叠
+    assert!(tr.list[0] + tr.list[2] <= tr.tree[0] + 0.01);
+    assert!(tr.tree[0] + tr.tree[2] <= tr.close[0] + 0.01);
+
+    // scissor 外扩 4px，选中金边 ≥2px 且四边闭合
+    let canvas = [100.0, 30.0, 400.0, 200.0];
+    let clip = tree_clip_rect(canvas);
+    assert_eq!(clip, [96.0, 26.0, 408.0, 208.0]);
+    assert!(SELECTED_BORDER_W >= 2.0);
+    let node = [120.0, 50.0, 150.0, 70.0];
+    let out = selected_outline_rect(node);
+    assert!(out[0] < node[0] && out[1] < node[1] && out[2] > node[2] && out[3] > node[3]);
+
+    // 选中节点在抽屉遮挡区下：ensure_rect_visible 会把它拉回可见区域
+    let canvas2 = [98.0, 26.0, 457.0, 196.0];
+    let dw = detail_width(canvas2[2]) + 4.0;
+    let view = [canvas2[0], canvas2[1], canvas2[2] - dw, canvas2[3]];
+    let behind_drawer = [canvas2[0] + canvas2[2] - 80.0, canvas2[1] + 40.0, 120.0, 70.0];
+    let (dx, dy) = ensure_rect_visible(behind_drawer, view, 4.0);
+    assert!(dx < -1.0, "被抽屉遮住的节点应向左平移回可见区: dx={dx}");
+    let moved = [behind_drawer[0] + dx, behind_drawer[1] + dy, behind_drawer[2], behind_drawer[3]];
+    assert!(moved[0] >= view[0] - 0.01);
+    assert!(moved[0] + moved[2] <= view[0] + view[2] + 0.01, "平移后应完全在抽屉左侧可见区");
+    // 已在可见区：不移动
+    let visible_node = [canvas2[0] + 20.0, canvas2[1] + 20.0, 100.0, 60.0];
+    let (dx2, dy2) = ensure_rect_visible(visible_node, view, 4.0);
+    assert!(dx2.abs() < 0.01 && dy2.abs() < 0.01);
+}
+
+#[test]
+fn ui_state_pan_buttons_move_horizontally_and_wheel_dx_pans_tree() {
+    let _guard = ui_lock();
+    let st = PlayerQuestState::default();
+    qc_screen::reset_ui_for_test();
+    qc_screen::test_layout_frame(555.0, 256.0, &st);
+    // 切到节点树
+    let m = screen_metrics(555.0, 256.0, false);
+    let tr = crate::ui_logic::topbar_rects(m.topbar);
+    let tb = [tr.tree[0] + tr.tree[2] * 0.5, tr.tree[1] + 10.0];
+    qc_screen::pointer_down(tb[0], tb[1]);
+    qc_screen::pointer_up(tb[0], tb[1]);
+    assert_eq!(qc_screen::view_mode_state(), ViewMode::Tree);
+    qc_screen::test_layout_frame(555.0, 256.0, &st);
+
+    // 底栏 ← / → 按钮：水平平移生效
+    let before = qc_screen::tree_state();
+    let left = [m.bottombar[0] + 216.0 + 11.0, m.bottombar[1] + 10.0];
+    qc_screen::pointer_down(left[0], left[1]);
+    qc_screen::pointer_up(left[0], left[1]);
+    qc_screen::test_layout_frame(555.0, 256.0, &st);
+    let after = qc_screen::tree_state();
+    assert!(after.pan.0 > before.pan.0 + 10.0, "← 按钮应向右平移画布内容（pan.x 增大），{} -> {}", before.pan.0, after.pan.0);
+    assert!((after.pan.1 - before.pan.1).abs() < 0.01, "← 不应改变 pan.y");
+    assert_eq!(after.zoom, before.zoom, "平移按钮不得改 zoom");
+
+    let right = [m.bottombar[0] + 241.0 + 11.0, m.bottombar[1] + 10.0];
+    qc_screen::pointer_down(right[0], right[1]);
+    qc_screen::pointer_up(right[0], right[1]);
+    qc_screen::test_layout_frame(555.0, 256.0, &st);
+    let after2 = qc_screen::tree_state();
+    assert!(after2.pan.0 < after.pan.0 - 10.0, "→ 按钮应向左平移（pan.x 减小）");
+
+    // 滚轮带 dx：水平滚动也能平移（鼠标/触控板横向滚动）
+    let before_w = qc_screen::tree_state();
+    let cx = m.main[0] + m.main[2] * 0.5;
+    let cy = m.main[1] + m.main[3] * 0.5;
+    qc_screen::scroll_by(-36.0, 0.0, [cx, cy]);
+    let after_w = qc_screen::tree_state();
+    assert!((before_w.pan.0 - after_w.pan.0 - 36.0).abs() < 0.01, "scroll dx=-36 应使 pan.x 减 36（实为 {} -> {}）", before_w.pan.0, after_w.pan.0);
+    assert_eq!(after_w.zoom, before_w.zoom, "滚轮绝不改缩放");
+}
+
+#[test]
+fn detail_drawer_fits_all_seven_example_quests_on_phone_canvas() {
+    let _guard = ui_lock();
+    let qs = crate::quests_gen::QUESTS;
+    // 手机 555×256：正常模式 s=1.0 与大字模式 s=1.12 两种逻辑画布
+    for &s in &[1.0f32, 1.12] {
+        let sw = 555.0 / s;
+        let sh = 256.0 / s;
+        let m = screen_metrics(sw, sh, false);
+        let pw = detail_width(m.main[2]);
+        let ph = m.main[3];
+        // 用 MockDraw 量文字宽度（每字 6 逻辑像素）
+        let d = MockDraw { size: [sw, sh], fills: Vec::new() };
+        let start_y = 6.0 + 28.0;
+        let limit_y = ph - 22.0 - 6.0;
+        for (qi, q) in qs.iter().enumerate() {
+            let (_tl, _tm, dl, req, lay) = qc_screen::compute_detail_layout(&d, q, pw, start_y, limit_y);
+            assert!(
+                lay.reward_y.is_some(),
+                "s={s} qi={qi} {}: 奖励行应可见（pw={pw:.1} ph={ph:.1} start={start_y:.1} limit={limit_y:.1} desc_lines={} reqs={} 最后项 y={:?}）",
+                q.id, dl.len(), req.len(), lay.req_ys
+            );
+            assert!(lay.badge_y.is_some(), "状态/分类/分支行应可见");
+            if !qc_screen::pri_text(q.priority).is_empty() {
+                assert!(lay.pri_y.is_some(), "priority 星标行应可见");
+                // 星标在描述之上
+                if let Some(dy) = lay.desc_ys.first() {
+                    assert!(lay.pri_y.unwrap() < *dy);
+                }
+            }
+        }
+    }
 }

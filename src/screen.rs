@@ -15,12 +15,14 @@ use std::sync::Mutex;
 use mod_api::*;
 
 use crate::engine::{self, QuestStatus};
-use crate::quest::{canon_id, category_label, find_quest, QuestDef};
+use crate::names::name_zh;
+use crate::quest::{branch_label, canon_id, category_label, find_quest, lane_of, QuestDef};
 use crate::state::PlayerQuestState;
 use crate::tree::layout_tree_in;
 use crate::ui_logic::{
-    collapsed_hud_rect, detail_width, expanded_hud_rect, rect_contains, screen_metrics,
-    sidebar_toggle, wheel_action, ScreenMetrics, TreeView, ViewMode, WheelAction, DRAG_THRESHOLD,
+    collapsed_hud_rect, detail_layout, detail_width, ensure_rect_visible, expanded_hud_rect,
+    rect_contains, screen_metrics, sidebar_toggle, topbar_rects, wheel_action, ScreenMetrics,
+    TreeView, ViewMode, WheelAction, DETAIL_REQ_ROW_H, DRAG_THRESHOLD,
 };
 use crate::{big_text_enabled, banner_now, queue_cmd, request_close, show_banner, ui_state_snapshot};
 
@@ -51,6 +53,8 @@ const COL_BTN_ACTIVE: u32 = 0xFF3D5A88;
 const COL_BTN_RED: u32 = 0xFF5A2B36;
 const COL_CANVAS: u32 = 0xFF121926;
 const COL_DETAIL: u32 = 0xFC0F1726;
+/// 详情抽屉标题块高度（最多 2 行标题 + 图标高度）。
+const DETAIL_TITLE_BLOCK_H: f32 = 28.0;
 
 fn status_color(s: QuestStatus) -> u32 {
     match s {
@@ -165,6 +169,19 @@ fn border_r(draw: &mut dyn DrawContext, r: [f32; 4], argb: u32) {
     draw.fill([x + w - 1.0, y, 1.0, h], argb);
 }
 
+/// 四边闭合的粗边框（线宽 `t` ≥ 1；用于选中金边等需要视觉加粗的场合）。
+fn border_thick_r(draw: &mut dyn DrawContext, r: [f32; 4], argb: u32, t: f32) {
+    let [x, y, w, h] = r;
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let t = t.max(1.0).min(w * 0.5).min(h * 0.5);
+    draw.fill([x, y, w, t], argb);
+    draw.fill([x, y + h - t, w, t], argb);
+    draw.fill([x, y + t, t, h - t * 2.0], argb);
+    draw.fill([x + w - t, y + t, t, h - t * 2.0], argb);
+}
+
 fn hit(r: [f32; 4], x: f32, y: f32) -> bool {
     r[2] > 0.0 && r[3] > 0.0 && x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]
 }
@@ -217,18 +234,60 @@ fn wrap_cn(draw: &dyn DrawContext, s: &str, max_w: f32, max_lines: usize) -> Vec
     lines
 }
 
-fn reward_text(q: &QuestDef) -> String {
+pub(crate) fn reward_text(q: &QuestDef) -> String {
     let mut parts: Vec<String> = Vec::new();
     for r in q.rewards {
         match r.kind {
             crate::quest::RewardKind::Item => {
-                let short = r.id.rsplit(':').next().unwrap_or(r.id);
-                parts.push(format!("{short}×{}", r.amount));
+                // 内置物品/实体中文名映射（未知 id 回退去命名空间短 id），如 “面包×4”
+                parts.push(format!("{}×{}", name_zh(r.id), r.amount));
             }
             crate::quest::RewardKind::Xp => parts.push(format!("经验{}", r.amount)),
         }
     }
     if parts.is_empty() { "无".into() } else { parts.join("、") }
+}
+
+/// 分支颜色（连线 / 分支标签共用）。
+fn branch_color(b: &str) -> u32 {
+    match b {
+        "main" => 0xFF67D4FF,
+        "combat" => 0xFFFF8A6B,
+        "explore" => 0xFF5FE0C8,
+        "merge" => 0xFFC49CFF,
+        _ => 0xFF8FA0BC,
+    }
+}
+
+/// 某任务的分支标签（空 branch 的旧 JSON 返回空串）。
+fn quest_branch_label(q: &QuestDef) -> &'static str {
+    // branch_label 返回 &str，但 QuestDef.branch 是 &'static str，这里直接透传生命周期
+    branch_label(q.branch)
+}
+
+/// 节点卡片/列表行的分支·分类后缀。
+fn branch_meta_text(q: &QuestDef) -> String {
+    let b = quest_branch_label(q);
+    let cat = category_label(engine::category_of(q));
+    let opt = if q.optional { "可选 · " } else { "" };
+    if b.is_empty() {
+        format!("{opt}{cat}")
+    } else {
+        format!("{opt}{b} · {cat}")
+    }
+}
+
+/// 详情抽屉的状态·分类·分支一行。
+fn detail_badge_text(q: &QuestDef, status: QuestStatus) -> String {
+    let mut parts = vec![engine::status_label(status).to_string(), category_label(engine::category_of(q))];
+    let b = quest_branch_label(q);
+    if !b.is_empty() {
+        parts.push(b.to_string());
+    }
+    if q.optional {
+        parts.push("可选支线".to_string());
+    }
+    parts.join(" · ")
 }
 
 fn objective_line_text(q: &QuestDef, st: &PlayerQuestState, qi: usize, oi: usize) -> String {
@@ -238,7 +297,7 @@ fn objective_line_text(q: &QuestDef, st: &PlayerQuestState, qi: usize, oi: usize
     format!("{}: {} {}/{}", o.kind.verb_zh(), label, c, o.count)
 }
 
-fn pri_text(priority: i32) -> String {
+pub(crate) fn pri_text(priority: i32) -> String {
     if priority > 0 {
         format!("★{}", priority)
     } else if priority < 0 {
@@ -527,6 +586,9 @@ enum Target {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    /// 触屏水平平移兜底按钮（Android 触控手势只合成纵向滚动，收不到 dx）
+    PanLeft,
+    PanRight,
     CenterTracked,
     ResetView,
     DetailTrack,
@@ -573,6 +635,10 @@ struct UiState {
     canvas_rect: [f32; 4],
     tool_zoom_in: [f32; 4],
     tool_zoom_out: [f32; 4],
+    tool_pan_left: [f32; 4],
+    tool_pan_right: [f32; 4],
+    /// 当前布局内容世界尺寸 [w, h]（用于平移边界 clamp，按实际布局包围盒而非硬编码）
+    tree_content: [f32; 2],
     tool_zoom_reset: [f32; 4],
     tool_center: [f32; 4],
     tool_reset: [f32; 4],
@@ -619,6 +685,9 @@ impl Default for UiState {
             canvas_rect: [0.0; 4],
             tool_zoom_in: [0.0; 4],
             tool_zoom_out: [0.0; 4],
+            tool_pan_left: [0.0; 4],
+            tool_pan_right: [0.0; 4],
+            tree_content: crate::ui_logic::DEFAULT_CONTENT,
             tool_zoom_reset: [0.0; 4],
             tool_center: [0.0; 4],
             tool_reset: [0.0; 4],
@@ -685,9 +754,10 @@ pub(crate) fn test_layout_frame(sw: f32, sh: f32, st: &PlayerQuestState) {
         u.scale = 1.0;
         let m = screen_metrics(sw, sh, u.sidebar_collapsed);
         u.metrics = m;
-        u.close_rect = [m.topbar[0] + m.topbar[2] - 44.0, m.topbar[1] + 2.0, 42.0, 20.0];
-        u.view_tree_rect = [u.close_rect[0] - 50.0, m.topbar[1] + 2.0, 46.0, 20.0];
-        u.view_list_rect = [u.view_tree_rect[0] - 48.0, m.topbar[1] + 2.0, 44.0, 20.0];
+        let tr = topbar_rects(m.topbar);
+        u.close_rect = tr.close;
+        u.view_tree_rect = tr.tree;
+        u.view_list_rect = tr.list;
         u.sidebar_toggle_rect = [m.sidebar[0] + 2.0, m.sidebar[1] + 2.0, 22.0, 22.0];
         let quests = crate::quests_gen::QUESTS;
         let cats = engine::categories();
@@ -724,6 +794,7 @@ pub(crate) fn test_layout_frame(sw: f32, sh: f32, st: &PlayerQuestState) {
                 let bottom_h = crate::ui_logic::BOTTOMBAR_H;
                 u.canvas_rect = m.main;
                 let layout = layout_tree_in(quests, u.selected_cat.as_deref()).with_status(st);
+                u.tree_content = layout.content_size();
                 let origin = [m.main[0], m.main[1]];
                 let mut nodes = Vec::new();
                 for n in &layout.nodes {
@@ -742,6 +813,8 @@ pub(crate) fn test_layout_frame(sw: f32, sh: f32, st: &PlayerQuestState) {
                 u.tool_zoom_in = [b[0] + 72.0, b[1] + 2.0, 22.0, bottom_h - 4.0];
                 u.tool_center = [b[0] + 98.0, b[1] + 2.0, 52.0, bottom_h - 4.0];
                 u.tool_reset = [b[0] + 154.0, b[1] + 2.0, 58.0, bottom_h - 4.0];
+                u.tool_pan_left = [b[0] + 216.0, b[1] + 2.0, 22.0, bottom_h - 4.0];
+                u.tool_pan_right = [b[0] + 241.0, b[1] + 2.0, 22.0, bottom_h - 4.0];
             }
         }
     });
@@ -789,6 +862,12 @@ fn find_target_in(u: &UiState, lx: f32, ly: f32) -> Option<Target> {
         }
         if hit(u.tool_reset, lx, ly) {
             return Some(Target::ResetView);
+        }
+        if hit(u.tool_pan_left, lx, ly) {
+            return Some(Target::PanLeft);
+        }
+        if hit(u.tool_pan_right, lx, ly) {
+            return Some(Target::PanRight);
         }
     }
 
@@ -865,9 +944,10 @@ pub(crate) fn pointer_drag(dx: f32, dy: f32) {
         }
         if u.dragging {
             if u.down_in_canvas {
-                // ★ 单指拖动只平移，绝不改缩放（`TreeView::pan_by` 不触碰 zoom）。
+                // ★ 单指拖动只平移，绝不改缩放；dx/dy 同时写入 pan.x / pan.y，按内容尺寸 clamp。
                 let canvas = u.canvas_rect;
-                u.tree.pan_by(ldx, ldy, canvas);
+                let content = u.tree_content;
+                u.tree.apply_pan(ldx, ldy, canvas, content);
             } else if u.down_in_list {
                 u.list_scroll = (u.list_scroll - ldy).clamp(0.0, u.list_max_scroll.max(0.0));
             } else if u.down_in_sidebar {
@@ -981,6 +1061,23 @@ pub(crate) fn pointer_up(x: f32, y: f32) {
                 u.highlight_req = None;
                 u.detail_open = true;
             });
+            ensure_selected_node_visible(qi);
+        }
+        Some(Target::PanLeft) => {
+            with_ui(|u| {
+                let canvas = u.canvas_rect;
+                let step = TreeView::pan_step(canvas);
+                let content = u.tree_content;
+                u.tree.apply_pan(step[0], 0.0, canvas, content);
+            });
+        }
+        Some(Target::PanRight) => {
+            with_ui(|u| {
+                let canvas = u.canvas_rect;
+                let step = TreeView::pan_step(canvas);
+                let content = u.tree_content;
+                u.tree.apply_pan(-step[0], 0.0, canvas, content);
+            });
         }
         Some(Target::ZoomIn) => {
             with_ui(|u| u.tree.zoom_in());
@@ -1069,6 +1166,8 @@ fn target_rect_of(u: &UiState, t: &Target) -> Option<[f32; 4]> {
         Target::TreeNode(qi) => u.tree_nodes.iter().find(|(q, _)| q == qi).map(|(_, r)| *r),
         Target::ZoomIn => Some(u.tool_zoom_in),
         Target::ZoomOut => Some(u.tool_zoom_out),
+        Target::PanLeft => Some(u.tool_pan_left),
+        Target::PanRight => Some(u.tool_pan_right),
         Target::ZoomReset => Some(u.tool_zoom_reset),
         Target::CenterTracked => Some(u.tool_center),
         Target::ResetView => Some(u.tool_reset),
@@ -1078,7 +1177,7 @@ fn target_rect_of(u: &UiState, t: &Target) -> Option<[f32; 4]> {
     }
 }
 
-pub(crate) fn scroll_by(dy: f32, mouse: [f32; 2]) {
+pub(crate) fn scroll_by(dx: f32, dy: f32, mouse: [f32; 2]) {
     with_ui(|u| {
         let s = u.scale.max(0.01);
         let lx = mouse[0] / s;
@@ -1097,8 +1196,10 @@ pub(crate) fn scroll_by(dy: f32, mouse: [f32; 2]) {
             }
             WheelAction::PanTree => {
                 // ★ 滚轮在节点树只平移，绝不缩放（触屏手势在部分路径会被合成为滚轮）。
+                // dx/dy 同时生效：触屏手势只给纵向 scroll[1] 时 dx=0 不影响，鼠标/触控板横向滚动也能平移。
                 let canvas = u.canvas_rect;
-                u.tree.pan_by(0.0, dy / s, canvas);
+                let content = u.tree_content;
+                u.tree.apply_pan(dx / s, dy / s, canvas, content);
             }
             WheelAction::ScrollSidebar => {
                 u.sidebar_scroll = (u.sidebar_scroll + dy / s).clamp(0.0, u.sidebar_max_scroll.max(0.0));
@@ -1122,8 +1223,35 @@ fn center_tree_on_node(qi: usize) {
         u.tree.pan.0 = avail_w * 0.5 - cx * u.tree.zoom;
         u.tree.pan.1 = ch * 0.5 - cy * u.tree.zoom;
         let canvas = u.canvas_rect;
-        u.tree.clamp_pan(canvas);
+        let content = layout.content_size();
+        u.tree.clamp_pan_with(canvas, content);
         u.highlight_req = Some(qi);
+    });
+}
+
+/// 选中节点后：若节点被右侧详情抽屉遮住或超出画布，自动平移回可见区（纯几何函数保证不遮）。
+fn ensure_selected_node_visible(qi: usize) {
+    with_ui(|u| {
+        let canvas = u.canvas_rect;
+        if canvas[2] <= 1.0 || canvas[3] <= 1.0 {
+            return;
+        }
+        let cat = u.selected_cat.clone();
+        let layout = layout_tree_in(crate::quests_gen::QUESTS, cat.as_deref());
+        let Some(g) = layout.node(qi) else { return };
+        let content = layout.content_size();
+        let r = [
+            canvas[0] + u.tree.pan.0 + g.x * u.tree.zoom,
+            canvas[1] + u.tree.pan.1 + g.y * u.tree.zoom,
+            g.w * u.tree.zoom,
+            g.h * u.tree.zoom,
+        ];
+        let dw = detail_width(canvas[2]) + 4.0;
+        let view = [canvas[0], canvas[1], (canvas[2] - dw).max(60.0), canvas[3]];
+        let (dx, dy) = ensure_rect_visible(r, view, 4.0);
+        if dx.abs() > 0.01 || dy.abs() > 0.01 {
+            u.tree.apply_pan(dx, dy, canvas, content);
+        }
     });
 }
 
@@ -1282,10 +1410,11 @@ pub(crate) fn draw_screen(
     fill_r(draw, tb, COL_TOPBAR);
     fill_r(draw, [tb[0], tb[1] + tb[3] - 1.0, tb[2], 1.0], COL_BORDER);
 
-    // 右侧 [节点树] [列表] [关闭]
-    let close_rect = [tb[0] + tb[2] - 44.0, tb[1] + 2.0, 42.0, 20.0];
-    let view_tree_rect = [close_rect[0] - 50.0, tb[1] + 2.0, 46.0, 20.0];
-    let view_list_rect = [view_tree_rect[0] - 48.0, tb[1] + 2.0, 44.0, 20.0];
+    // 右侧 [列表] [节点树] [关闭]：整体内缩 `TOUCH_BACK_INSET`，避开 Android 触控 HUD 右上角 Back 按钮
+    let tr = topbar_rects(tb);
+    let close_rect = tr.close;
+    let view_tree_rect = tr.tree;
+    let view_list_rect = tr.list;
     let is_tree = view_mode == ViewMode::Tree;
     draw_btn(draw, view_list_rect, "列表", hit(view_list_rect, m[0], m[1]), !is_tree, COL_BTN);
     draw_btn(draw, view_tree_rect, "节点树", hit(view_tree_rect, m[0], m[1]), is_tree, COL_BTN);
@@ -1414,12 +1543,18 @@ pub(crate) fn draw_screen(
             draw_btn(draw, tool_zoom_in, "+", hit(tool_zoom_in, m[0], m[1]), false, COL_BTN);
             draw_btn(draw, tool_center, "居中", hit(tool_center, m[0], m[1]), false, COL_BTN);
             draw_btn(draw, tool_reset, "重置视图", hit(tool_reset, m[0], m[1]), false, COL_BTN);
+            // 触屏水平平移兜底按钮：Android 触控菜单手势只合成纵向 scroll[1]（收不到 dx），
+            // 因此提供 ← / → 按钮让单手也能横向移动节点树（不影响上面已固化的 zoom/居中/重置坐标）。
+            let tool_pan_left = [bb[0] + 216.0, bb[1] + 2.0, 22.0, bb[3] - 4.0];
+            let tool_pan_right = [bb[0] + 241.0, bb[1] + 2.0, 22.0, bb[3] - 4.0];
+            draw_btn(draw, tool_pan_left, "←", hit(tool_pan_left, m[0], m[1]), false, COL_BTN);
+            draw_btn(draw, tool_pan_right, "→", hit(tool_pan_right, m[0], m[1]), false, COL_BTN);
             let node_count = category_node_count(cat_key.as_deref());
             let stats = match banner_now() {
                 Some(b) => b,
-                None => format!("当前分类 {node_count} 个节点 · 拖动平移 · 点节点看详情"),
+                None => format!("{node_count} 节点 · 拖动/←→ 平移 · 点节点看详情"),
             };
-            let stats_x = tool_reset[0] + tool_reset[2] + 8.0;
+            let stats_x = tool_pan_right[0] + tool_pan_right[2] + 6.0;
             let stats_max = (bb[0] + bb[2] - stats_x - 4.0).max(20.0);
             draw.text(&fit_text(draw, &stats, stats_max), [stats_x, bb[1] + 5.0], COL_DIM, false);
             with_ui(|u| {
@@ -1428,6 +1563,8 @@ pub(crate) fn draw_screen(
                 u.tool_zoom_in = tool_zoom_in;
                 u.tool_center = tool_center;
                 u.tool_reset = tool_reset;
+                u.tool_pan_left = tool_pan_left;
+                u.tool_pan_right = tool_pan_right;
             });
         }
     }
@@ -1677,7 +1814,7 @@ fn draw_list_row(
     }
     let info_x = tx + bar_w + 8.0;
     let info_w = (x + w - info_x - 6.0).max(0.0);
-    let info = format!("{} · {}", category_label(engine::category_of(q)), reward_text(q));
+    let info = format!("{} · {}", branch_meta_text(q), reward_text(q));
     d.text(&fit_text(d, &info, info_w), [info_x, y + h - 15.0], COL_DIM, false);
 }
 
@@ -1743,8 +1880,10 @@ fn draw_tree_view(
     let canvas_rect = area;
     let quests = crate::quests_gen::QUESTS;
     let layout = layout_tree_in(quests, cat_filter).with_status(st);
+    let content = layout.content_size();
     let (pan, zoom, selected_qi) = with_ui(|u| {
         u.canvas_rect = canvas_rect;
+        u.tree_content = content;
         (u.tree.pan, u.tree.zoom, u.selected_node.filter(|&i| i < quests.len()))
     });
 
@@ -1753,7 +1892,9 @@ fn draw_tree_view(
 
     let mut drawn_nodes_rects: Vec<(usize, [f32; 4])> = Vec::new();
 
-    let _ = draw.with_scissor(canvas_rect, &mut |d| {
+    // 裁剪区外扩 4px：靠近画布边缘的节点边框/选中金边/连线不会被裁掉一两条边。
+    let clip = crate::ui_logic::tree_clip_rect(canvas_rect);
+    let _ = draw.with_scissor(clip, &mut |d| {
         // 网格背景点
         let grid = 36.0 * zoom;
         if grid > 8.0 {
@@ -1786,17 +1927,23 @@ fn draw_tree_view(
             if !rect_overlap(bbox, canvas_rect) {
                 continue;
             }
+            // 连线颜色按目标分支区分；可选支线 / 未满足前置用虚线（可选支线更淡）
+            let bcol = branch_color(lane_of(&quests[e.to_qi]));
             let (col, th, dashed) = if e.satisfied {
-                (0xDD6CE58B, 2.2f32 * zoom.sqrt(), false)
+                let a = if e.optional { 0x99 } else { 0xDD };
+                ((a << 24) | (bcol & 0x00FF_FFFF), 2.2f32 * zoom.sqrt(), e.optional)
+            } else if e.optional {
+                (0x7756627A, 1.4f32, true)
             } else {
-                (0xAA56627A, 1.5f32, true)
+                ((0xAAu32 << 24) | (bcol & 0x00FF_FFFF), 1.5f32, true)
             };
             draw_orth_line(d, p0, p1, col, th, dashed);
             d.fill([p1[0] - 2.5, p1[1] - 2.5, 5.0, 5.0], col);
         }
 
-        // 2) 可见节点
-        for n in layout.visible_nodes(pan, zoom, origin, canvas_rect) {
+        // 2) 可见节点（带 1px 余量判断，避免外扩 scissor 中贴边节点被遗漏）
+        let cull_view = clip;
+        for n in layout.visible_nodes(pan, zoom, origin, cull_view) {
             let p = world_to_screen(origin, pan, zoom, n.x, n.y);
             let r = [p[0], p[1], n.w * zoom, n.h * zoom];
             drawn_nodes_rects.push((n.qi, r));
@@ -1804,12 +1951,21 @@ fn draw_tree_view(
         }
     });
 
-    // 高亮缺失前置节点（金色双层边框）
+    // 选中金边：在状态边框、状态色条、scissor 之后**最后**绘制（≥2px 四边闭合，绝不被盖住）
+    if let Some(sel) = selected_qi {
+        if let Some((_, r)) = drawn_nodes_rects.iter().find(|(q, _)| *q == sel) {
+            let g = crate::ui_logic::selected_outline_rect(*r);
+            border_thick_r(draw, g, 0x66FFD166, 4.0);
+            border_thick_r(draw, g, COL_ACCENT, crate::ui_logic::SELECTED_BORDER_W);
+        }
+    }
+
+    // 高亮缺失前置节点（金色双层边框，粗于普通边框）
     let hl = with_ui(|u| u.highlight_req);
     if let Some(hqi) = hl {
         if let Some((_, r)) = drawn_nodes_rects.iter().find(|(q, _)| *q == hqi) {
-            border_r(draw, [r[0] - 2.0, r[1] - 2.0, r[2] + 4.0, r[3] + 4.0], COL_ACCENT);
-            border_r(draw, [r[0] - 4.0, r[1] - 4.0, r[2] + 8.0, r[3] + 8.0], COL_ACCENT);
+            border_thick_r(draw, [r[0] - 2.0, r[1] - 2.0, r[2] + 4.0, r[3] + 4.0], COL_ACCENT, 2.0);
+            border_thick_r(draw, [r[0] - 4.5, r[1] - 4.5, r[2] + 9.0, r[3] + 9.0], 0xAAFFD166, 1.5);
         }
     }
 
@@ -1852,9 +2008,11 @@ fn draw_node_card(
     let status = engine::status_of(st, qi);
     let sc = status_color(status);
 
+    let _ = selected; // 选中金边统一由 draw_tree_view 在所有边框之后绘制，避免被状态色条/边框覆盖
     fill_r(d, r, if status == QuestStatus::Locked { 0xFF1A2030 } else { COL_ROW });
-    border_r(d, r, if selected { COL_ACCENT } else { sc });
-    fill_r(d, [r[0], r[1], 3.0 * zoom, r[3]], sc);
+    border_r(d, r, sc);
+    // 状态色条从边框内侧开始，不压左边框
+    fill_r(d, [r[0] + 1.0, r[1] + 1.0, 2.5 * zoom, (r[3] - 2.0).max(0.0)], sc);
 
     let icon_sz = (24.0 * zoom).clamp(12.0, 34.0);
     if let Some(ik) = item_key_of(host, q.icon) {
@@ -1928,14 +2086,22 @@ fn draw_node_card(
         if !cross.is_empty() {
             format!("前置在：{}", cross.join("、"))
         } else {
-            format!("分类：{}", category_label(engine::category_of(q)))
+            branch_meta_text(q)
         }
     } else {
-        category_label(engine::category_of(q))
+        branch_meta_text(q)
     };
+    if q.optional {
+        // 可选支线：左下角加「可选」小标签
+        let ow = d.text_width("可选") * fs * 0.85 + 6.0 * zoom;
+        let or_r = [r[0] + 5.0 * zoom, r[1] + 54.0 * zoom, ow, 11.0 * zoom];
+        fill_r(d, or_r, 0x662A3752);
+        border_r(d, or_r, branch_color(lane_of(q)));
+        d.text_scaled("可选", [or_r[0] + 3.0 * zoom, or_r[1] + 1.5 * zoom], fs * 0.85, COL_DIM, false);
+    }
     d.text_scaled(
         &fit_text_scaled(d, &bottom, r[2] - 10.0 * zoom, fs * 0.9),
-        [bar_x, r[1] + 56.0 * zoom],
+        [bar_x + if q.optional { 26.0 * zoom } else { 0.0 }, r[1] + 56.0 * zoom],
         fs * 0.9,
         COL_DIM,
         false,
@@ -1973,6 +2139,43 @@ fn fit_text_scaled(d: &dyn DrawContext, s: &str, max_w: f32, fs: f32) -> String 
 // 详情抽屉（点节点/行才显示，宽约 150~200 逻辑像素）
 // ============================================================================
 
+/// 计算详情抽屉的内容行数与逐项 y 位置（`draw_detail_drawer` 与单测共用，保证同一套逻辑）。
+pub(crate) fn compute_detail_layout(
+    draw: &dyn DrawContext,
+    q: &QuestDef,
+    pw: f32,
+    start_y: f32,
+    limit_y: f32,
+) -> (Vec<String>, f32, Vec<String>, Vec<usize>, crate::ui_logic::DetailLayoutPos) {
+    let quests = crate::quests_gen::QUESTS;
+    let icon_sz = 24.0f32;
+    let title_x = 6.0 + icon_sz + 5.0;
+    let title_max = (pw - title_x - 5.0).max(40.0);
+    let mut title_lines = wrap_cn(draw, q.title, title_max, 2);
+    if title_lines.is_empty() {
+        title_lines = vec![String::new()];
+    }
+    let full_desc = wrap_cn(draw, q.desc, pw - 12.0, 2);
+    let req_items: Vec<usize> = q
+        .requires
+        .iter()
+        .filter_map(|r| find_quest(quests, r))
+        .collect();
+    let has_pri = !pri_text(q.priority).is_empty();
+    // 小屏/大字模式下优先压缩描述行数，保证目标/前置/奖励一定可见（奖励绝不被截掉）。
+    let mut desc_lines = full_desc.clone();
+    let mut lay = detail_layout(
+        start_y, limit_y, title_lines.len(), desc_lines.len(), q.objectives.len(), req_items.len(), has_pri,
+    );
+    while lay.reward_y.is_none() && !desc_lines.is_empty() {
+        desc_lines.pop();
+        lay = detail_layout(
+            start_y, limit_y, title_lines.len(), desc_lines.len(), q.objectives.len(), req_items.len(), has_pri,
+        );
+    }
+    (title_lines, title_max, desc_lines, req_items, lay)
+}
+
 fn draw_detail_drawer(
     draw: &mut dyn DrawContext,
     host: &dyn ClientHost,
@@ -1991,90 +2194,95 @@ fn draw_detail_drawer(
     border_r(draw, panel_rect, sc);
     fill_r(draw, [px, py, pw, 2.5], sc);
 
-    let close_rect = [px + pw - 46.0, py + 4.0, 42.0, 18.0];
+    // 关闭按钮：顶栏右缘已内缩避开触控 Back；详情内关闭按钮放在抽屉右上（抽屉不在右上角，无冲突）
+    let close_rect = [px + pw - 42.0, py + 4.0, 38.0, 18.0];
     draw_btn(draw, close_rect, "关闭", hit(close_rect, m[0], m[1]), false, COL_BTN_RED);
 
     let mut detail_req_rows: Vec<(usize, [f32; 4])> = Vec::new();
     let track_h = 22.0f32;
     let track_rect = [px + 5.0, py + ph - track_h - 4.0, pw - 10.0, track_h];
 
-    let _ = draw.with_scissor([px, py, pw, ph - track_h - 8.0], &mut |d| {
-        // 图标 + 标题
-        let icon_r = [px + 6.0, py + 8.0, 26.0, 26.0];
+    // 标题区域：图标 + 标题（最多 2 行，允许“第一步：采集原木”完整显示）
+    let icon_sz = 24.0f32;
+    let icon_r = [px + 6.0, py + 6.0, icon_sz, icon_sz];
+    let title_x = icon_r[0] + icon_sz + 5.0;
+    let limit_y = py + ph - track_h - 6.0;
+    let start_y = py + 6.0 + DETAIL_TITLE_BLOCK_H;
+    let (title_lines, title_max, desc_lines, req_items, lay) =
+        compute_detail_layout(draw, q, pw, start_y, limit_y);
+
+    let _ = draw.with_scissor([px, py, pw, (ph - track_h - 6.0).max(10.0)], &mut |d| {
         fill_r(d, icon_r, 0xFF141A26);
         if let Some(ik) = item_key_of(host, q.icon) {
-            let _ = d.item(ik, [icon_r[0] + 2.0, icon_r[1] + 2.0], 22.0);
+            let _ = d.item(ik, [icon_r[0] + 2.0, icon_r[1] + 2.0], icon_sz - 4.0);
         }
-        let title_x = icon_r[0] + icon_r[2] + 5.0;
-        let title_max = (close_rect[0] - title_x - 4.0).max(30.0);
-        d.text(
-            &fit_text(d, q.title, title_max),
-            [title_x, py + 9.0],
-            if status == QuestStatus::Locked { COL_LOCKED } else { COL_TEXT },
-            true,
-        );
-        let badge = format!("{} · {}", engine::status_label(status), category_label(engine::category_of(q)));
-        d.text(&fit_text(d, &badge, title_max, ), [title_x, py + 22.0], sc, false);
+        // 标题 1~2 行：逐行 fit_text（不硬截断到一行）
+        for (i, y) in lay.title_ys.iter().enumerate() {
+            let line = title_lines.get(i).cloned().unwrap_or_default();
+            d.text(
+                &fit_text(d, &line, title_max),
+                [title_x, *y],
+                if status == QuestStatus::Locked { COL_LOCKED } else { COL_TEXT },
+                true,
+            );
+        }
+        // 状态 · 分类 · 分支（可选）一行，不再压标题；priority 星标同行右对齐，绝不压描述
         let pri = pri_text(q.priority);
-        if !pri.is_empty() {
-            d.text(&pri, [icon_r[0] + 2.0, py + 37.0], COL_ACCENT, false);
+        let pri_w = if pri.is_empty() { 0.0 } else { d.text_width(&pri) + 4.0 };
+        if let Some(y) = lay.badge_y {
+            let badge = detail_badge_text(q, status);
+            d.text(&fit_text(d, &badge, (pw - 12.0 - pri_w).max(20.0)), [px + 6.0, y], sc, false);
         }
-
-        let mut y = py + 40.0;
-        let limit_y = py + ph - track_h - 12.0;
-
+        if let Some(y) = lay.pri_y {
+            if !pri.is_empty() {
+                let tw = d.text_width(&pri);
+                d.text(&pri, [px + pw - tw - 5.0, y], COL_ACCENT, false);
+            }
+        }
         // 描述
-        for l in wrap_cn(d, q.desc, pw - 12.0, 3) {
-            if y + 10.0 > limit_y {
-                break;
+        for (i, y) in lay.desc_ys.iter().enumerate() {
+            if let Some(l) = desc_lines.get(i) {
+                d.text(&fit_text(d, l, pw - 12.0), [px + 6.0, *y], COL_DIM, false);
             }
-            d.text(&fit_text(d, &l, pw - 12.0), [px + 6.0, y], COL_DIM, false);
-            y += 11.0;
         }
-        y += 2.0;
-
         // 目标进度
-        for oi in 0..q.objectives.len() {
-            if y + 11.0 > limit_y {
-                break;
-            }
+        for (oi, y) in lay.obj_ys.iter().enumerate() {
             let line = objective_line_text(q, st, qi, oi);
-            d.text(&fit_text(d, &line, pw - 12.0), [px + 6.0, y], COL_TEXT, false);
-            y += 12.0;
+            d.text(&fit_text(d, &line, pw - 12.0), [px + 6.0, *y], COL_TEXT, false);
         }
-        y += 2.0;
-
-        // 前置列表（可点跳转）
-        if !q.requires.is_empty() && y + 11.0 <= limit_y {
+        // 前置列表
+        let mut ri = 0usize;
+        if let Some(y) = lay.req_head_y {
             d.text("前置（点按跳转）：", [px + 6.0, y], COL_DIM, false);
-            y += 12.0;
-            for r in q.requires {
-                if y + 16.0 > limit_y {
-                    break;
-                }
-                let Some(rqi) = find_quest(quests, r) else { continue };
-                let rq = &quests[rqi];
-                let ok = st.is_done(rqi);
-                let rcol = if ok { COL_GREEN } else { COL_LOCKED };
-                let tag = if engine::category_of(rq) != engine::category_of(q) {
-                    format!(" [{}]", category_label(engine::category_of(rq)))
-                } else {
-                    String::new()
-                };
-                let rr = [px + 6.0, y, pw - 12.0, 15.0];
-                detail_req_rows.push((rqi, rr));
-                fill_r(d, rr, 0x44182030);
-                let prefix = if ok { "✔ " } else { "✘ " };
-                d.text(
-                    &fit_text(d, &format!("{prefix}{}{}", rq.title, tag), pw - 18.0),
-                    [px + 8.0, y + 2.5],
-                    rcol,
-                    false,
-                );
-                y += 17.0;
-            }
         }
-        if y + 11.0 <= limit_y {
+        for (r_i, rqi) in req_items.iter().enumerate() {
+            let Some(y) = lay.req_ys.get(r_i).copied() else { continue };
+            let rq = &quests[*rqi];
+            let ok = st.is_done(*rqi);
+            let rcol = if ok { COL_GREEN } else { COL_LOCKED };
+            let cross = engine::category_of(rq) != engine::category_of(q);
+            let tag = if cross {
+                format!(" [{}]", category_label(engine::category_of(rq)))
+            } else if !rq.branch.is_empty() && rq.branch != q.branch {
+                format!(" [{}]", quest_branch_label(rq))
+            } else {
+                String::new()
+            };
+            let rr = [px + 6.0, y, pw - 12.0, DETAIL_REQ_ROW_H - 1.0];
+            detail_req_rows.push((*rqi, rr));
+            fill_r(d, rr, 0x44182030);
+            let prefix = if ok { "✔ " } else { "✘ " };
+            d.text(
+                &fit_text(d, &format!("{prefix}{}{}", rq.title, tag), pw - 18.0),
+                [px + 8.0, y + 2.0],
+                rcol,
+                false,
+            );
+            ri += 1;
+        }
+        let _ = ri;
+        // 奖励（中文名×数量、经验N）
+        if let Some(y) = lay.reward_y {
             let rw = format!("奖励：{}", reward_text(q));
             d.text(&fit_text(d, &rw, pw - 12.0), [px + 6.0, y], COL_ACCENT, false);
         }
@@ -2106,4 +2314,3 @@ fn draw_detail_drawer(
         u.detail_req_rows = detail_req_rows;
     });
 }
-

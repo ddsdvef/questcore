@@ -1,0 +1,35 @@
+{
+  "id": "questcore:explore_cave",
+  "order": 50,
+  "category": "explore",
+  "priority": 40,
+  "branch": "explore",
+  "optional": true,
+  "title": "探索支线：洞穴探险",
+  "desc": "可选支线：挖 8 块煤矿石，收集照明资源",
+  "icon": "minecraft:coal_ore",
+  "requires": [
+    "questcore:collect_logs"
+  ],
+  "objectives": [
+    {
+      "type": "break",
+      "match": [
+        "minecraft:coal_ore"
+      ],
+      "count": 8,
+      "label": "煤矿石"
+    }
+  ],
+  "rewards": [
+    {
+      "type": "item",
+      "id": "minecraft:torch",
+      "count": 4
+    },
+    {
+      "type": "xp",
+      "points": 15
+    }
+  ]
+}

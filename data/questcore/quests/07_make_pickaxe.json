@@ -1,0 +1,36 @@
+{
+  "id": "questcore:make_pickaxe",
+  "order": 70,
+  "category": "survival",
+  "priority": 20,
+  "branch": "merge",
+  "optional": true,
+  "title": "汇合：打造石镐",
+  "desc": "可选汇合目标：需要「挖掘石头」与「夜晚试炼」都完成，合成 1 把石镐",
+  "icon": "minecraft:stone_pickaxe",
+  "requires": [
+    "questcore:mine_stone",
+    "questcore:kill_zombies"
+  ],
+  "objectives": [
+    {
+      "type": "craft",
+      "match": [
+        "minecraft:stone_pickaxe"
+      ],
+      "count": 1,
+      "label": "石镐"
+    }
+  ],
+  "rewards": [
+    {
+      "type": "item",
+      "id": "minecraft:iron_ingot",
+      "count": 2
+    },
+    {
+      "type": "xp",
+      "points": 60
+    }
+  ]
+}

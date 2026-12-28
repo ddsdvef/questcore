@@ -3,20 +3,28 @@
   "order": 30,
   "category": "combat",
   "priority": 60,
-  "position": { "x": 300, "y": 250 },
+  "branch": "combat",
+  "optional": false,
   "title": "第三步：夜晚试炼",
   "desc": "完成采集原木后解锁：击杀 5 只僵尸",
   "icon": "minecraft:rotten_flesh",
-  "requires": ["questcore:collect_logs"],
+  "requires": [
+    "questcore:collect_logs"
+  ],
   "objectives": [
     {
       "type": "kill",
-      "match": ["minecraft:zombie"],
+      "match": [
+        "minecraft:zombie"
+      ],
       "count": 5,
       "label": "僵尸"
     }
   ],
   "rewards": [
-    { "type": "xp", "points": 50 }
+    {
+      "type": "xp",
+      "points": 50
+    }
   ]
 }

@@ -17,5 +17,8 @@
   "questcore.msg.tracked": "§a[QuestCore] 已追踪任务：§f%s",
   "questcore.msg.untracked": "§e[QuestCore] 已取消追踪任务（HUD 将自动选择已解锁未完成的任务）。",
   "questcore.msg.auto_track": "§b[QuestCore] 自动切换追踪：§f%s",
-  "questcore.msg.reward_hint": "§7奖励已发放到背包/经验值，可打开任务书查看后续目标。"
+  "questcore.msg.reward_hint": "§7奖励已发放到背包/经验值，可打开任务书查看后续目标。",
+  "questcore.ui.branches": "任务分支：main 主线 / combat 战斗支线 / explore 探索支线 / merge 汇合；optional=true 为可选支线（虚线与「可选」标签）",
+  "questcore.ui.pan": "节点树拖动可斜向平移；手机触控手势只上送纵向滚动，故底栏额外提供 ← / → 水平平移按钮（缩放仍由 − / 百分比 / + 按钮控制）",
+  "questcore.ui.zoom_limit": "受 Sunrise 0.9.3 mod_api 限制：Screen 只传单指针 mouse 坐标与单轴滚动，无多指/pointer-id，双指缩放不可实现，已用按钮与平移兜底。"
 }

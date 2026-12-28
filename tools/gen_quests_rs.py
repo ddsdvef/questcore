@@ -5,6 +5,8 @@
   category: string，默认 "default"
   priority: int，默认 0
   position: {"x": int, "y": int} 或 col/row（"col"/"row" 若成对出现则按列行换算近似坐标，也可直接给 x/y）
+  branch: string，FTB 式任务分支标识（默认 ""；常见 main / combat / explore / merge）
+  optional: bool，是否为可选支线（默认 false）
 """
 import json
 import pathlib
@@ -18,6 +20,7 @@ OUT = ROOT / "src" / "quests_gen.rs"
 VALID_KINDS = {"collect", "break", "kill", "craft"}
 ID_RE = re.compile(r"^[a-z0-9_.-]+:[a-z0-9_./-]+$")
 CAT_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
+BRANCH_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
 DEFAULT_CAT = "default"
 
 
@@ -63,6 +66,11 @@ def load_all():
             raise SystemExit(f"{p.name}: invalid category {cat!r}")
         obj["category"] = cat
         obj["priority"] = int(obj.get("priority", 0))
+        br = str(obj.get("branch", "") or "").strip().lower()
+        if br and not BRANCH_RE.match(br):
+            raise SystemExit(f"{p.name}: invalid branch {br!r}")
+        obj["branch"] = br
+        obj["optional"] = bool(obj.get("optional", False))
         obj["requires"] = [norm_id(r) for r in obj.get("requires", [])]
         for r in obj["requires"]:
             if not ID_RE.match(r):
@@ -105,6 +113,8 @@ def gen() -> str:
         lines.append(f"        category: {rs_str(q['category'])},")
         lines.append(f"        priority: {q['priority']},")
         lines.append(f"        pos: {pos_rs},")
+        lines.append(f"        branch: {rs_str(q['branch'])},")
+        lines.append(f"        optional: {'true' if q['optional'] else 'false'},")
         lines.append(f"        requires: {rs_str_slice(q.get('requires', []))},")
         objs = []
         for o in q["objectives"]:

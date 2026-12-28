@@ -71,8 +71,12 @@ pub struct QuestDef {
     pub icon: &'static str,
     pub category: &'static str,
     pub priority: i32,
-    /// 节点树显式坐标（逻辑像素）；None 表示按前置深度自动分列布局。
+    /// 节点树显式坐标（逻辑像素）；None 表示按前置深度 + 分支泳道自动布局。
     pub pos: Option<(i32, i32)>,
+    /// FTB 式任务分支标识（"" = 旧 JSON 未指定；示例：main / combat / explore / merge）。
+    pub branch: &'static str,
+    /// 是否为可选支线（默认 false；可选支线在节点树用虚线/淡色连线与「可选」标签区分）。
+    pub optional: bool,
     pub requires: &'static [&'static str],
     pub objectives: &'static [ObjectiveDef],
     pub rewards: &'static [RewardDef],
@@ -87,6 +91,26 @@ pub fn category_label(cat: &str) -> String {
         "tech" => "技术".to_string(),
         "explore" => "探索".to_string(),
         other => other.to_string(),
+    }
+}
+
+/// 分支显示名（已知分支给中文，未知分支原样显示，空串返回空串）。
+pub fn branch_label(b: &str) -> &str {
+    match b {
+        "main" => "主线",
+        "combat" => "战斗支线",
+        "explore" => "探索支线",
+        "merge" => "汇合",
+        other => other,
+    }
+}
+
+/// 节点树泳道键：有 `branch` 用 `branch`，旧 JSON（branch 为空）退回分类名分道排布。
+pub fn lane_of(q: &QuestDef) -> &str {
+    if q.branch.is_empty() {
+        q.category
+    } else {
+        q.branch
     }
 }
 

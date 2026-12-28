@@ -90,25 +90,33 @@
 - `order`：次级排序键（数字越小越靠前，也用于自动追踪平局决胜）。
 - `category`（可选，默认 `"default"`）：分类页签与节点过滤依据；常用值 `survival`（生存）、`explore`（探索）、`combat`（战斗）、`tech`（技术）、`default`（默认），也可自定义小写字母数字 `-` `_`（1–32 字符）。
 - `priority`（可选，默认 `0`）：整数，越大越靠前。列表中在「已解锁/锁定」分组内按 `priority` 降序排；自动追踪在「已解锁未完成」集合中按 `(-priority, order)` 选择。卡片与列表用 `★N` 显示非 0 优先级。
-- `position`（可选）：`{"x": int, "y": int}`（或 `{"col": int, "row": int}`），节点树世界坐标；不填则按前置深度自动分列布局。
+- `position`（可选）：`{"x": int, "y": int}`（或 `{"col": int, "row": int}`），节点树世界坐标；不填则按「分支泳道 + 前置深度」自动布局（v4 起）。旧 JSON 不写 `branch`/`optional` 完全兼容。
+- `branch`（可选，v4 新增）：FTB 式任务分支标识（1–32 小写字母数字 `-` `_`），示例值 `main`（主线）/ `combat`（战斗支线）/ `explore`（探索支线）/ `merge`（汇合）；缺省 `""` 时泳道退回分类名。
+- `optional`（可选，v4 新增，默认 `false`）：`true` 表示可选支线，节点树用淡色/虚线连边 + 卡片左下「可选」标签，详情显示「可选支线」。
 - `requires`：前置任务 id 数组，全部完成后才解锁。
 - `objectives[].type`：`collect` / `break` / `kill` / `craft`。
 - `objectives[].match`：资源 id 或 `#命名空间:标签`（如 `#minecraft:logs`）。
 - `rewards`：`{"type":"item","id":"...","count":N}` 或 `{"type":"xp","points":N}`。
 
-### 内置示例任务（3 个，分属不同分类与优先级）
+### 内置示例任务（7 个：主线 + 战斗支线 + 可选探索支线 + 可选汇合）
 
-| 文件 | id | category | priority | position | 目标 |
-| --- | --- | --- | --- | --- | --- |
-| `01_collect_logs.json` | `questcore:collect_logs` | `survival`（生存） | `100` | `(40, 140)` | 采集 10 原木（`#minecraft:logs`） |
-| `02_mine_stone.json` | `questcore:mine_stone` | `explore`（探索） | `80` | `(300, 40)` | 前置 `collect_logs`，破坏 16 石头 |
-| `03_kill_zombies.json` | `questcore:kill_zombies` | `combat`（战斗） | `60` | `(300, 250)` | 前置 `collect_logs`，击杀 5 僵尸 |
+| 文件 | id | category | branch | optional | priority | 前置 | 目标 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `01_collect_logs.json` | `questcore:collect_logs` | `survival` | `main` | 否 | `100` | — | 采集 10 原木（`#minecraft:logs`） |
+| `02_mine_stone.json` | `questcore:mine_stone` | `explore` | `main` | 否 | `80` | `collect_logs` | 破坏 16 石头 |
+| `03_kill_zombies.json` | `questcore:kill_zombies` | `combat` | `combat` | 否 | `60` | `collect_logs` | 击杀 5 僵尸 |
+| `04_craft_torches.json` | `questcore:craft_torches` | `survival` | `main` | 否 | `55` | `mine_stone` | 合成 8 火把 |
+| `05_explore_cave.json` | `questcore:explore_cave` | `explore` | `explore` | 是 | `40` | `collect_logs` | 破坏 8 煤矿石 |
+| `06_kill_skeletons.json` | `questcore:kill_skeletons` | `combat` | `combat` | 否 | `30` | `kill_zombies` | 击杀 5 骷髅 |
+| `07_make_pickaxe.json` | `questcore:make_pickaxe` | `survival` | `merge` | 是 | `20` | `mine_stone` + `kill_zombies` | 合成 1 石镐 |
+
+所有示例任务不再写 `position`（改由分支泳道自动布局）；旧 JSON 若保留 `position` 仍优先生效。
 
 **修改任务后**：运行 `python3 tools/gen_quests_rs.py` 重新生成静态表 `src/quests_gen.rs`（遵守官方预编译禁用 `include!` 的规则），然后 `cargo check --offline` / `cargo test --lib --offline` / 推 GitHub CI 构建。
 
 ## 构建、测试与预编译安装
 
-- 本地自测：`RUSTFLAGS="-D warnings" cargo check --offline` 与 `cargo test --lib --offline`（20 个单元测试覆盖状态一致性回归、前置解锁、id 规范化、真实 `AttachmentCodec`/`AttachmentSyncCodec` NBT 往返、自动追踪边界、v1→v2 迁移、分类排序与节点树布局裁剪；v3 新增 HUD 折叠动作/持久化语义、HUD 绘制与命中矩形（GUI 像素）一致性、节点树拖拽只改 pan 不改 zoom、缩放按钮改 zoom、滚轮不缩放且拖拽中忽略、侧边栏折叠与布局占比、分类过滤计数一致、点节点开详情/点空白关详情）。
+- 本地自测：`RUSTFLAGS="-D warnings" cargo check --offline` 与 `cargo test --lib --offline`（29 个单元测试覆盖状态一致性回归、前置解锁、id 规范化、真实 `AttachmentCodec`/`AttachmentSyncCodec` NBT 往返、自动追踪边界、v1→v2 迁移、分类排序与节点树布局裁剪；v3 新增 HUD 折叠动作/持久化语义、HUD 绘制与命中矩形（GUI 像素）一致性、节点树拖拽只改 pan 不改 zoom、缩放按钮改 zoom、滚轮不缩放且拖拽中忽略、侧边栏折叠与布局占比、分类过滤计数一致、点节点开详情/点空白关详情；v4 新增横/纵/斜向 pan 与内容边界 clamp、详情 `detail_layout` 顺序堆叠不重叠且 7 个示例在手机/大字模式都能显示奖励行、奖励中文名映射、分支泳道布局不重叠与 optional/cross_branch 边标记、旧 JSON 无 branch 兼容、顶栏避开触控 Back 内缩 56px、选中节点自动拉出详情抽屉遮挡区）。
 - CI：`.github/workflows/ci.yml`（`gen_quests_rs.py --check` + lang JSON + `lint_rs.py` → `cargo sunrise-mod check` / `cargo test --lib` / `cargo sunrise-mod build` 上传 `questcore-build` artifact）。
 - 预编译：`.github/workflows/precompile.yml`（GitHub Actions runner 调用官方编译服务 `/v2/mod`，轮询 release 直到 `state == "done"`；不要在本机直连 `*.workers.dev`）。
 - 安装：把与预编译 `source` 的 sha256 逐字节一致的 `questcore.smod` 放到 `/sdcard/Starling/sunrise-native-mods/questcore.smod`，确保 `/sdcard/Starling/sunrise-mods.txt` 含 `mod.questcore:true`，然后在游戏内 **选项 → 模组… → 确认 QuestCore 开启 → 点 Compile → 重启游戏**。

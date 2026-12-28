@@ -1,0 +1,35 @@
+{
+  "id": "questcore:kill_skeletons",
+  "order": 60,
+  "category": "combat",
+  "priority": 30,
+  "branch": "combat",
+  "optional": false,
+  "title": "战斗支线：骷髅射手",
+  "desc": "完成夜晚试炼后解锁：击杀 5 只骷髅",
+  "icon": "minecraft:bone",
+  "requires": [
+    "questcore:kill_zombies"
+  ],
+  "objectives": [
+    {
+      "type": "kill",
+      "match": [
+        "minecraft:skeleton"
+      ],
+      "count": 5,
+      "label": "骷髅"
+    }
+  ],
+  "rewards": [
+    {
+      "type": "item",
+      "id": "minecraft:arrow",
+      "count": 16
+    },
+    {
+      "type": "xp",
+      "points": 40
+    }
+  ]
+}

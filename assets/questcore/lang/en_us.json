@@ -17,5 +17,8 @@
   "questcore.msg.tracked": "§a[QuestCore] Tracking quest: §f%s",
   "questcore.msg.untracked": "§e[QuestCore] Untracked (HUD auto-picks an unlocked, unfinished quest).",
   "questcore.msg.auto_track": "§b[QuestCore] Auto-tracking: §f%s",
-  "questcore.msg.reward_hint": "§7Rewards granted (items / XP). Open the quest book to see what comes next."
+  "questcore.msg.reward_hint": "§7Rewards granted (items / XP). Open the quest book to see what comes next.",
+  "questcore.ui.branches": "Quest branches: main / combat / explore / merge; optional=true marks optional side quests (dashed edges and an Optional tag).",
+  "questcore.ui.pan": "Drag pans diagonally; touch gestures only report vertical scroll, so the bottom bar adds <- / -> horizontal pan buttons (zoom stays on - / % / +).",
+  "questcore.ui.zoom_limit": "Sunrise 0.9.3 mod_api limitation: Screen exposes a single mouse pointer and single-axis scroll (no multi-touch / pointer ids), so pinch-zoom is not implementable; buttons + pan are provided instead."
 }

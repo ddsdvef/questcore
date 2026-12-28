@@ -11,6 +11,7 @@
 #![deny(unsafe_code)]
 
 mod engine;
+mod names;
 mod persist;
 mod quest;
 mod quests_gen;
@@ -892,9 +893,10 @@ impl Hooks for QuestCore {
         if host.mod_screen() != Some(SCREEN) && event.screen.mod_screen != Some(SCREEN) {
             return Flow::Continue;
         }
+        let dx = event.scroll[0];
         let dy = event.scroll[1];
-        if dy.abs() > 0.001 {
-            screen::scroll_by((-dy as f32) * 36.0, event.screen.mouse);
+        if dx.abs() > 0.001 || dy.abs() > 0.001 {
+            screen::scroll_by((-dx as f32) * 36.0, (-dy as f32) * 36.0, event.screen.mouse);
             return Flow::Cancel;
         }
         Flow::Continue
