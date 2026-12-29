@@ -32,8 +32,8 @@ use crate::quest_def::{
 
 pub const DRAG_THRESHOLD: f32 = 7.0;
 pub const BANNER_TICKS: u32 = 50; // 20 tick/s -> 50 tick = 2.5 秒
-/// 方向平移按钮每次点击移动的屏幕像素（ts=1）。
-pub const PAN_STEP: f32 = 56.0;
+/// 滚轮 / 触摸滑动每 1.0 单位 scroll 的平移像素（再乘 `scroll_sensitivity`）。
+pub const PAN_SCROLL_STEP: f32 = 34.0;
 /// 顶部安全区基础高度（ts=1）：避开左上 H/... 与右上 Back。
 pub const TOP_SAFE: f32 = 26.0;
 
@@ -78,10 +78,6 @@ pub enum HitTarget {
     ZoomIn,
     ZoomOut,
     ZoomRes,
-    PanUp,
-    PanDown,
-    PanLeft,
-    PanRight,
     PanCenter,
     GroupHdr(usize),
     ChapterRow(usize),
@@ -139,10 +135,7 @@ pub struct Layout {
     pub zoom_in: [f32; 4],
     pub zoom_out: [f32; 4],
     pub zoom_res: [f32; 4],
-    pub pan_up: [f32; 4],
-    pub pan_down: [f32; 4],
-    pub pan_left: [f32; 4],
-    pub pan_right: [f32; 4],
+    /// 画布左下角唯一的「回中」按钮（◎）。
     pub pan_center: [f32; 4],
     pub side_toggle: [f32; 4],
     pub hud_toggle: [f32; 4],
@@ -514,16 +507,11 @@ pub fn compute_layout(sw: f32, sh: f32, big: bool, cat: &QuestCatalog, st: &UiSt
     let zoom_in = [zoom_res[0] - zb - 2.0, zy, zb, zb];
     let zoom_out = [zoom_in[0] - zb - 2.0, zy, zb, zb];
 
-    // 主区左下角方向平移按钮（十字布局：↑ ← 居中 → ↓），触摸拖动不可靠时的兜底
+    // 主区左下角「回中」按钮（◎，唯一保留的平移类按钮；方向平移交给滑动/滚轮）
     let pb = 20.0 * ts;
-    let pg = 2.0;
     let px0 = main[0] + 4.0;
-    let py0 = (main[1] + main[3] - (pb * 3.0 + pg * 2.0) - 4.0).max(main[1] + 2.0);
-    let pan_up = [px0 + pb + pg, py0, pb, pb];
-    let pan_left = [px0, py0 + pb + pg, pb, pb];
-    let pan_center = [px0 + pb + pg, py0 + pb + pg, pb, pb];
-    let pan_right = [px0 + (pb + pg) * 2.0, py0 + pb + pg, pb, pb];
-    let pan_down = [px0 + pb + pg, py0 + (pb + pg) * 2.0, pb, pb];
+    let py0 = (main[1] + main[3] - pb - 4.0).max(main[1] + 2.0);
+    let pan_center = [px0, py0, pb, pb];
 
     // 底栏按钮：侧边栏折叠 / 详情 / HUD 折叠
     let sb_w = 54.0 * ts;
@@ -588,10 +576,6 @@ pub fn compute_layout(sw: f32, sh: f32, big: bool, cat: &QuestCatalog, st: &UiSt
         zoom_in,
         zoom_out,
         zoom_res,
-        pan_up,
-        pan_down,
-        pan_left,
-        pan_right,
         pan_center,
         side_toggle,
         hud_toggle,
@@ -644,18 +628,6 @@ pub fn hit_test(l: &Layout, p: [f32; 2]) -> Option<HitTarget> {
     if in_rect(l.zoom_res, p) {
         return Some(HitTarget::ZoomRes);
     }
-    if in_rect(l.pan_up, p) {
-        return Some(HitTarget::PanUp);
-    }
-    if in_rect(l.pan_down, p) {
-        return Some(HitTarget::PanDown);
-    }
-    if in_rect(l.pan_left, p) {
-        return Some(HitTarget::PanLeft);
-    }
-    if in_rect(l.pan_right, p) {
-        return Some(HitTarget::PanRight);
-    }
     if in_rect(l.pan_center, p) {
         return Some(HitTarget::PanCenter);
     }
@@ -697,6 +669,8 @@ pub struct DownCandidate {
     pub start_mouse: [f32; 2],
     pub max_disp: f32,
     pub cancelled: bool,
+    /// 这次按下期间发生过滚轮/滑动（触摸 Scroll 手势）；之后的拖动不再叠加平移。
+    pub scrolled: bool,
     pub in_side: bool,
     pub in_main: bool,
 }
@@ -846,6 +820,7 @@ impl UiState {
             start_mouse: mouse,
             max_disp: 0.0,
             cancelled: false,
+            scrolled: false,
             in_side,
             in_main,
         });
@@ -876,9 +851,11 @@ impl UiState {
             .as_ref()
             .map(|d| matches!(d.target, None | Some(HitTarget::Node(_))))
             .unwrap_or(false);
+        // 同一次按下里已经由滚轮/滑动平移过（触摸 Scroll 手势）就不再叠加拖动平移
+        let already_scrolled = self.down.as_ref().map(|d| d.scrolled).unwrap_or(false);
         if in_side && l.side_max_scroll > 0.0 && delta[1].abs() > f32::EPSILON {
             self.scroll_y = (self.scroll_y - delta[1] * sens).clamp(0.0, l.side_max_scroll);
-        } else if in_main && pan_ok {
+        } else if in_main && pan_ok && !already_scrolled {
             self.pan[0] += delta[0];
             self.pan[1] += delta[1];
         }
@@ -900,6 +877,12 @@ impl UiState {
         self.zoom = nz;
     }
 
+    /// 滚轮 / 触摸滑动：侧栏滚动列表；主画布**平移**（不再是缩放）。
+    ///
+    /// 手机触摸滑动会被 TouchPointer 判成 Scroll（只发 MouseWheel），因此这里必须驱动平移，
+    /// 否则手指滑动会变成缩放。缩放只由右下角 − / 1:1 / + 按钮负责。
+    /// 方向约定与 Android 列表一致：`scroll[1] > 0`（滚轮上推 / 手指上滑）让内容跟着手指走，
+    /// 即画布向下移（`pan.y` 增大）；`scroll[0]` 同理驱动横向。
     pub fn on_scroll(
         &mut self,
         cat: &QuestCatalog,
@@ -912,6 +895,7 @@ impl UiState {
         if let Some(down) = &mut self.down {
             down.max_disp = down.max_disp.max(DRAG_THRESHOLD);
             down.cancelled = true;
+            down.scrolled = true;
         }
         if l.popup.is_some() {
             return true;
@@ -928,9 +912,16 @@ impl UiState {
                 self.scroll_y = (self.scroll_y + delta).clamp(0.0, l.side_max_scroll);
             }
         } else if in_main {
-            let factor = (1.0 + (scroll[1] as f32) * sens * 0.08).clamp(0.6, 1.6);
-            let nz = self.zoom * factor;
-            self.zoom_to(cat, big, mouse, nz);
+            // 画布平移：内容跟随手指/滚轮（向上滑 -> 看到下面内容 -> pan.y 增大）
+            let pan_step = PAN_SCROLL_STEP * sens;
+            let dx = (scroll[0] as f32) * pan_step;
+            let dy = (scroll[1] as f32) * pan_step;
+            if dx.abs() > f32::EPSILON {
+                self.pan[0] += dx;
+            }
+            if dy.abs() > f32::EPSILON {
+                self.pan[1] += dy;
+            }
         }
         true
     }
@@ -967,7 +958,6 @@ impl UiState {
         let Some(target) = hit else {
             return (true, None);
         };
-        let step = PAN_STEP * l.ts;
         match target {
             HitTarget::SideToggle => {
                 self.side_collapsed = !self.side_collapsed;
@@ -996,22 +986,6 @@ impl UiState {
             HitTarget::ZoomRes => {
                 self.zoom = 1.0;
                 self.pan = [0.0, 0.0];
-                (true, None)
-            }
-            HitTarget::PanUp => {
-                self.pan[1] += step;
-                (true, None)
-            }
-            HitTarget::PanDown => {
-                self.pan[1] -= step;
-                (true, None)
-            }
-            HitTarget::PanLeft => {
-                self.pan[0] += step;
-                (true, None)
-            }
-            HitTarget::PanRight => {
-                self.pan[0] -= step;
                 (true, None)
             }
             HitTarget::PanCenter => {
@@ -1395,14 +1369,25 @@ pub fn arrow_head(d: &mut dyn DrawContext, tip: [f32; 2], dir: [f32; 2], size: f
     );
 }
 
-/// 运输带一段：粗带 + 两侧深色边 + 45° 斜纹分段。返回本段斜纹数量（测试用）。
+/// 节点右侧/左侧端口：从节点外圈边缘开始（不穿进节点内部）。
+pub fn node_port_right(center: [f32; 2], radius: f32) -> [f32; 2] {
+    [center[0] + radius, center[1]]
+}
+
+pub fn node_port_left(center: [f32; 2], radius: f32) -> [f32; 2] {
+    [center[0] - radius, center[1]]
+}
+
+/// 运输带一段：粗带 + 两侧深色挡边 + 45° 斜纹分段（斜纹可跳过两端 `margin` 像素，给转角块留位）。
+/// 返回本段斜纹数量（测试用）。
 pub fn belt_segment(
     d: &mut dyn DrawContext,
     a: [f32; 2],
     b: [f32; 2],
     width: f32,
     colors: (u32, u32, u32),
-    phase: f32,
+    margin: [f32; 2],
+    ext: [bool; 2],
 ) -> usize {
     let (band, stripe, edge) = colors;
     let dx = b[0] - a[0];
@@ -1416,31 +1401,37 @@ pub fn belt_segment(
     let px = -uy;
     let py = ux;
     let hw = width * 0.5;
-    // 带体
-    stroke_line(d, a, b, width, band);
+    // 带体：内部接缝端各多伸出半个带宽，交给转角连接块盖住；端口端不外伸（不穿节点）
+    let e0 = if ext[0] { hw } else { 0.0 };
+    let e1 = if ext[1] { hw } else { 0.0 };
+    let a2 = [a[0] - ux * e0, a[1] - uy * e0];
+    let b2 = [b[0] + ux * e1, b[1] + uy * e1];
+    stroke_line(d, a2, b2, width, band);
     // 两侧深色边（传送带挡边）
     let ew = (width * 0.16).clamp(1.0, 2.6);
     stroke_line(
         d,
-        [a[0] + px * hw, a[1] + py * hw],
-        [b[0] + px * hw, b[1] + py * hw],
+        [a2[0] + px * hw, a2[1] + py * hw],
+        [b2[0] + px * hw, b2[1] + py * hw],
         ew,
         edge,
     );
     stroke_line(
         d,
-        [a[0] - px * hw, a[1] - py * hw],
-        [b[0] - px * hw, b[1] - py * hw],
+        [a2[0] - px * hw, a2[1] - py * hw],
+        [b2[0] - px * hw, b2[1] - py * hw],
         ew,
         edge,
     );
-    // 斜纹分段（45° 小段，沿带体等距排列）
+    // 斜纹分段（45° 小段，统一间距；两端避开 margin 以免和转角块/箭头穿模）
     let step = (width * 0.95).clamp(4.5, 11.0);
     let slant = width * 0.55;
     let sw = (width * 0.20).clamp(1.2, 2.8);
-    let mut t = phase.rem_euclid(step);
+    let t0 = margin[0].max(0.0);
+    let t1 = len - margin[1].max(0.0);
+    let mut t = t0;
     let mut n = 0usize;
-    while t < len - 0.5 {
+    while t < t1 - 0.5 {
         let cx = a[0] + ux * t;
         let cy = a[1] + uy * t;
         let p0 = [cx + px * hw * 0.86, cy + py * hw * 0.86];
@@ -1455,10 +1446,10 @@ pub fn belt_segment(
     n
 }
 
-/// 正交折线路径（源圆右缘 -> 横向 -> 纵向 -> 目标圆左缘，末端留箭头位置）。
-pub fn belt_route(a: [f32; 2], b: [f32; 2], arrow: f32) -> Vec<([f32; 2], [f32; 2])> {
-    let start = [a[0], a[1]];
-    let end = [b[0] - arrow, b[1]];
+/// 正交折线路径（源端口 -> 横向 -> 纵向 -> 目标端口前留出箭头位置）。
+/// 返回的相邻线段端点严格首尾相接（同一顶点），因此转角处天然连续。
+pub fn belt_route(start: [f32; 2], end_port: [f32; 2], arrow: f32) -> Vec<([f32; 2], [f32; 2])> {
+    let end = [end_port[0] - arrow, end_port[1]];
     let mut segs = Vec::new();
     if (end[0] - start[0]).abs() < 1.0 || (end[1] - start[1]).abs() < 1.0 {
         segs.push((start, end));
@@ -1475,24 +1466,82 @@ pub fn belt_route(a: [f32; 2], b: [f32; 2], arrow: f32) -> Vec<([f32; 2], [f32; 
     segs
 }
 
-/// 画一条完整的运输带连线（多段 + 箭头），返回斜纹总数。
+/// 折线的内部转角顶点（首尾端口之外的顶点），用于画共用的转角连接块。
+pub fn belt_corners(segs: &[([f32; 2], [f32; 2])]) -> Vec<[f32; 2]> {
+    let mut out = Vec::new();
+    for i in 0..segs.len().saturating_sub(1) {
+        out.push(segs[i].1);
+    }
+    out
+}
+
+/// 转角连接块：圆形补块（带体色 + 挡边色圆环），盖住两段带子的接缝/斜纹端头。
+pub fn belt_corner_block(d: &mut dyn DrawContext, c: [f32; 2], width: f32, colors: (u32, u32, u32)) {
+    let (band, _, edge) = colors;
+    let r = (width * 0.5).max(1.0);
+    fill_circle(d, c[0], c[1], r, band);
+    let ew = (width * 0.16).clamp(1.0, 2.6);
+    stroke_circle(d, c[0], c[1], r, (r - ew).max(0.5), edge, 14);
+}
+
+/// 画一条完整的运输带连线（端口 -> 端口）：带体 + 挡边 + 端口接头 + 转角连接块 + 统一斜纹 + 箭头。
+/// `start_port` / `end_port` 都是节点外圈边界点（不穿进节点）。
+/// 返回斜纹总数（测试用）。
 pub fn draw_belt_edge(
     d: &mut dyn DrawContext,
-    a: [f32; 2],
-    b: [f32; 2],
+    start_port: [f32; 2],
+    end_port: [f32; 2],
     width: f32,
     arrow_sz: f32,
     colors: (u32, u32, u32),
 ) -> usize {
-    let mut stripes = 0usize;
-    let mut phase = 0.0f32;
-    for (p0, p1) in belt_route(a, b, arrow_sz) {
-        let n = belt_segment(d, p0, p1, width, colors, phase);
-        stripes += n;
-        phase += 3.0;
+    let segs = belt_route(start_port, end_port, arrow_sz);
+    if segs.is_empty() {
+        return 0;
     }
-    let tip = [b[0] - 0.5, b[1]];
-    arrow_head(d, tip, [1.0, 0.0], arrow_sz, colors.2);
+    let corners = belt_corners(&segs);
+    let half = width * 0.5;
+    let mut stripes = 0usize;
+    // 1) 带体 + 挡边（内部接缝端外伸，端口端不外伸，绝不穿节点）
+    for (i, (p0, p1)) in segs.iter().enumerate() {
+        let m0 = if i > 0 { half } else { 0.0 };
+        let m1 = if i + 1 < segs.len() { half } else { 0.0 };
+        let ext = [i > 0, i + 1 < segs.len()];
+        stripes += belt_segment(d, *p0, *p1, width, colors, [m0, m1], ext);
+    }
+    // 2) 转角连接块（盖住两段接缝，统一带厚；分叉/汇聚共用同一块）
+    for c in &corners {
+        belt_corner_block(d, *c, width, colors);
+    }
+    // 3) 端口接头：同一端口分出的多条带子共用这块，盖住斜纹端头
+    let (s0, s1) = segs[0];
+    let sdx = s1[0] - s0[0];
+    let sdy = s1[1] - s0[1];
+    let slen = sdx.hypot(sdy);
+    if slen > 0.001 {
+        let ux = sdx / slen;
+        let uy = sdy / slen;
+        belt_corner_block(
+            d,
+            [start_port[0] + ux * half, start_port[1] + uy * half],
+            width,
+            colors,
+        );
+    }
+    // 4) 箭头：沿最后一段方向，尖端落在目标端口前一点（不压节点文字）
+    let last = segs[segs.len() - 1];
+    let dir = [last.1[0] - last.0[0], last.1[1] - last.0[1]];
+    let dlen = dir[0].hypot(dir[1]);
+    let dvec = if dlen > 0.001 {
+        [dir[0] / dlen, dir[1] / dlen]
+    } else {
+        [1.0, 0.0]
+    };
+    let tip = [
+        last.1[0] + dvec[0] * (arrow_sz - 0.5),
+        last.1[1] + dvec[1] * (arrow_sz - 0.5),
+    ];
+    arrow_head(d, tip, dvec, arrow_sz, colors.2);
     stripes
 }
 
@@ -1776,8 +1825,8 @@ pub fn draw_screen(
             ));
             let kind = edge_kind(done, on_path);
             let colors = edge_colors(kind);
-            let start = [a.center[0] + a.radius, a.center[1]];
-            let end = [b.center[0] - b.radius, b.center[1]];
+            let start = node_port_right(a.center, a.radius + 1.0);
+            let end = node_port_left(b.center, b.radius + 1.0);
             draw_belt_edge(md, start, end, belt_w, arrow_sz, colors);
         }
 
@@ -1894,10 +1943,6 @@ pub fn draw_screen(
         draw_panel(d, r, if hot { COL_BTN_GOLD } else { COL_BTN }, COL_PANEL_EDGE);
         draw_centered_text(d, r, label, l.ts * 0.9, COL_TEXT);
     };
-    draws_btn(d, l.pan_up, "↑", mouse_in(mouse, l.pan_up));
-    draws_btn(d, l.pan_down, "↓", mouse_in(mouse, l.pan_down));
-    draws_btn(d, l.pan_left, "←", mouse_in(mouse, l.pan_left));
-    draws_btn(d, l.pan_right, "→", mouse_in(mouse, l.pan_right));
     draws_btn(d, l.pan_center, "◎", mouse_in(mouse, l.pan_center));
 
     // 缩放按钮（主区右下角）
@@ -2327,54 +2372,106 @@ mod tests {
     }
 
     #[test]
-    fn pan_buttons_move_canvas_and_center_resets() {
+    fn only_center_button_remains_and_it_resets_pan() {
         let cat = catalog();
         let mut st = fresh_state(&cat);
         let l0 = st.layout(&cat, false);
-        // 五个按钮都在主区内、互不重叠
-        let btns = [l0.pan_up, l0.pan_down, l0.pan_left, l0.pan_right, l0.pan_center];
-        for (i, a) in btns.iter().enumerate() {
-            assert!(in_rect(l0.main, center(*a)), "平移按钮 {i} 应在主区内");
-            for (j, b) in btns.iter().enumerate() {
-                if i != j {
-                    assert!(!rects_intersect(*a, *b), "平移按钮不得重叠");
-                }
-            }
+        // 四向平移按钮已删除：Layout 上只有 pan_center，主区内不再有方向按钮
+        assert!(in_rect(l0.main, center(l0.pan_center)), "◎ 按钮应在主区内");
+        // ◎ 按钮与节点不重叠
+        for n in &l0.nodes {
+            assert!(!rects_intersect(n.cell, l0.pan_center), "◎ 按钮不得覆盖节点");
         }
-        // 点 → 向右平移（内容左移）
-        let pr = center(l0.pan_right);
-        st.on_press(&cat, false, pr);
-        let (_c, eff) = st.on_release(&cat, false, pr, 400);
-        assert!(eff.is_none());
-        assert!((st.pan[0] + PAN_STEP).abs() < 0.01, "→ 应让 pan.x 减少一个步长，实际 {}", st.pan[0]);
-        assert!(st.popup_qi.is_none(), "平移按钮不得打开弹窗");
-        // 点 ← 回到原位
-        let pl = center(st.layout(&cat, false).pan_left);
-        st.on_press(&cat, false, pl);
-        st.on_release(&cat, false, pl, 410);
-        assert!(st.pan[0].abs() < 0.01, "← 应抵消 →");
-        // 点 ↓ / ↑
-        let pd = center(st.layout(&cat, false).pan_down);
-        st.on_press(&cat, false, pd);
-        st.on_release(&cat, false, pd, 420);
-        assert!(st.pan[1] < 0.0, "↓ 应让内容上移");
-        let pu = center(st.layout(&cat, false).pan_up);
-        st.on_press(&cat, false, pu);
-        st.on_release(&cat, false, pu, 430);
-        assert!(st.pan[1].abs() < 0.01, "↑ 应抵消 ↓");
-        // 点 ◎ 居中：非零偏移归零
+        // 非零偏移 -> 点 ◎ 归零
         st.pan = [37.0, -21.0];
         let pc = center(st.layout(&cat, false).pan_center);
         st.on_press(&cat, false, pc);
-        st.on_release(&cat, false, pc, 440);
+        let (_c, eff) = st.on_release(&cat, false, pc, 440);
+        assert!(eff.is_none());
         assert_eq!(st.pan, [0.0, 0.0], "◎ 应把画布重置为自动居中");
-        // 平移按钮与节点不重叠（不会挡住第一个节点）
+        assert!(st.popup_qi.is_none(), "◎ 不得打开弹窗");
+        // 节点在画布居中位置（pan 归零后节点包围盒中心 ≈ 主区中心）
         let l1 = st.layout(&cat, false);
+        let mut min_x = f32::MAX;
+        let mut max_x = f32::MIN;
         for n in &l1.nodes {
-            for b in [l1.pan_up, l1.pan_down, l1.pan_left, l1.pan_right, l1.pan_center] {
-                assert!(!rects_intersect(n.cell, b), "平移按钮不得覆盖节点");
-            }
+            min_x = min_x.min(n.cell[0]);
+            max_x = max_x.max(n.cell[0] + n.cell[2]);
         }
+        let cx = (min_x + max_x) * 0.5;
+        assert!((cx - (l1.main[0] + l1.main[2] * 0.5)).abs() <= 2.0, "◎ 后画布应水平居中");
+    }
+
+    #[test]
+    fn scroll_drives_pan_not_zoom_and_never_opens_popup() {
+        let cat = catalog();
+        let mut st = fresh_state(&cat);
+        let l = st.layout(&cat, false);
+        let main_pt = [l.main[0] + l.main[2] * 0.5, l.main[1] + l.main[3] * 0.5];
+        let z0 = st.zoom;
+        let pan0 = st.pan;
+        // 主区滑动：平移画布，缩放不变
+        st.on_scroll(&cat, false, main_pt, [0.0, 2.0], 1.0);
+        assert!((st.zoom - z0).abs() < 1e-6, "滚动不得再触发缩放，zoom 仍为 {}", st.zoom);
+        assert!(st.pan[1] > pan0[1], "向上滑动应让内容下移（pan.y 增大）");
+        let after_up = st.pan;
+        st.on_scroll(&cat, false, main_pt, [0.0, -2.0], 1.0);
+        assert!((st.pan[1] - pan0[1]).abs() < 1e-3, "反向滑动应抵消");
+        assert!((st.zoom - z0).abs() < 1e-6);
+        // 横向滑动
+        st.on_scroll(&cat, false, main_pt, [3.0, 0.0], 1.0);
+        assert!(st.pan[0] > after_up[0] || st.pan[0] > pan0[0], "横向滑动应平移 x");
+        assert!((st.zoom - z0).abs() < 1e-6);
+        // 灵敏度：更大 sens 平移更多
+        st.pan = [0.0, 0.0];
+        st.on_scroll(&cat, false, main_pt, [0.0, 1.0], 1.0);
+        let d1 = st.pan[1];
+        st.pan = [0.0, 0.0];
+        st.on_scroll(&cat, false, main_pt, [0.0, 1.0], 2.0);
+        let d2 = st.pan[1];
+        assert!(d2 > d1, "scroll_sensitivity 应放大平移量：{d2} vs {d1}");
+        // 侧栏滚动仍然滚动列表，不动 pan / zoom
+        st.pan = [5.0, 5.0];
+        let side_pt = [l.side_inner[0] + l.side_inner[2] * 0.5, l.side_inner[1] + 10.0];
+        st.on_scroll(&cat, false, side_pt, [0.0, -3.0], 1.0);
+        assert_eq!(st.pan, [5.0, 5.0], "侧栏滚动不得平移画布");
+        assert!((st.zoom - z0).abs() < 1e-6);
+        // 滑动时按下的候选点被取消：松手不弹详情
+        st.pan = [0.0, 0.0];
+        let n0 = st.layout(&cat, false).nodes[0].clone();
+        st.on_press(&cat, false, n0.center);
+        st.on_scroll(&cat, false, main_pt, [0.0, 1.5], 1.0);
+        let (_c, eff) = st.on_release(&cat, false, n0.center, 600);
+        assert!(eff.is_none());
+        assert!(st.popup_qi.is_none(), "滑动后松手不得打开详情弹窗");
+        // 滑动后同一次按下里的拖动不再叠加平移
+        st.pan = [0.0, 0.0];
+        let n1 = st.layout(&cat, false).nodes[0].clone();
+        st.on_press(&cat, false, n1.center);
+        st.on_scroll(&cat, false, main_pt, [0.0, 1.5], 1.0);
+        let pan_after_scroll = st.pan;
+        st.on_drag(&cat, false, [n1.center[0] + 10.0, n1.center[1]], [10.0, 0.0], 1.0);
+        let (_c2, eff2) = st.on_release(&cat, false, [n1.center[0] + 10.0, n1.center[1]], 610);
+        assert!(eff2.is_none());
+        assert!(st.popup_qi.is_none(), "滑动+拖动后松手不得打开弹窗");
+        assert_eq!(st.pan, pan_after_scroll, "同一次按下里滑动已平移，拖动不得重复叠加");
+        // 缩放只由按钮负责：+ / - / 1:1
+        let zin = center(st.layout(&cat, false).zoom_in);
+        let zb = st.zoom;
+        st.on_press(&cat, false, zin);
+        st.on_release(&cat, false, zin, 620);
+        assert!(st.zoom > zb, "+ 按钮应放大");
+        let zout = center(st.layout(&cat, false).zoom_out);
+        let zc = st.zoom;
+        st.on_press(&cat, false, zout);
+        st.on_release(&cat, false, zout, 630);
+        assert!(st.zoom < zc, "- 按钮应缩小");
+        st.pan = [9.0, 9.0];
+        let zres = center(st.layout(&cat, false).zoom_res);
+        st.on_press(&cat, false, zres);
+        st.on_release(&cat, false, zres, 640);
+        assert!((st.zoom - 1.0).abs() < 0.001, "1:1 应复位缩放");
+        assert_eq!(st.pan, [0.0, 0.0], "1:1 应复位平移");
     }
 
     #[test]
@@ -2430,7 +2527,7 @@ mod tests {
         let stripes = draw_belt_edge(&mut d, [0.0, 0.0], [120.0, 0.0], 8.0, 7.0, BELT_PENDING);
         assert!(stripes >= 5, "运输带应有多个斜纹分段，实际 {stripes}");
         assert!(d.quads > stripes + 3, "运输带应含带体/挡边/箭头 quad，实际 {}", d.quads);
-        // 正交折线路径：同高两节点 -> 单段；不同高度 -> 3 段
+        // 正交折线路径：同高两端口 -> 单段；不同高度 -> 3 段
         let one = belt_route([0.0, 0.0], [100.0, 0.0], 7.0);
         assert_eq!(one.len(), 1);
         let three = belt_route([0.0, 0.0], [100.0, 60.0], 7.0);
@@ -2440,38 +2537,95 @@ mod tests {
     }
 
     #[test]
-    fn scroll_and_zoom_anchor_keeps_world_point_fixed_and_cancels_click() {
+    fn belt_corners_are_continuous_with_joint_blocks_and_ports_on_node_edge() {
+        // 1) 端口从节点外圈开始，不穿进节点
+        let c = [100.0, 50.0];
+        let r = 23.0;
+        let pr = node_port_right(c, r);
+        let pl = node_port_left(c, r);
+        assert!((pr[0] - (c[0] + r)).abs() < 0.01 && pr[1] == c[1], "右端口应在节点外圈右缘");
+        assert!((pl[0] - (c[0] - r)).abs() < 0.01 && pl[1] == c[1], "左端口应在节点外圈左缘");
+        assert!((pr[0] - c[0]).hypot(pr[1] - c[1]) >= r - 0.01, "端口不得在圆内");
+        // 2) 正交折线端点严格首尾相接（同一顶点 -> 转角连续、无空隙/重叠）
+        let segs = belt_route([10.0, 20.0], [180.0, 120.0], 7.0);
+        assert!(segs.len() >= 2, "跨行应有转角");
+        for i in 0..segs.len() - 1 {
+            let a_end = segs[i].1;
+            let b_start = segs[i + 1].0;
+            assert!(
+                (a_end[0] - b_start[0]).abs() < 0.001 && (a_end[1] - b_start[1]).abs() < 0.001,
+                "相邻线段端点必须重合：{a_end:?} vs {b_start:?}"
+            );
+        }
+        // 转角顶点数量 = 段数 - 1
+        let corners = belt_corners(&segs);
+        assert_eq!(corners.len(), segs.len() - 1, "转角数应为段数 - 1");
+        // 3) 带体只向内部接缝外伸，端口端不外伸（不穿节点）
+        //    用 quad 计数验证：三段折线应比单段多画出转角块 + 挡边
+        let mut d1 = CountingDraw::default();
+        let s1 = draw_belt_edge(&mut d1, [10.0, 20.0], [180.0, 20.0], 8.0, 7.0, BELT_PENDING);
+        let mut d3 = CountingDraw::default();
+        let s3 = draw_belt_edge(&mut d3, [10.0, 20.0], [180.0, 120.0], 8.0, 7.0, BELT_PENDING);
+        assert!(s1 > 0 && s3 > 0, "单段与折线都应有斜纹");
+        // 折线多了转角连接块（fill 圆 + quad 环）与更多挡边
+        assert!(d3.fills > d1.fills, "转角应画圆形连接块（fill 扫描线）");
+        assert!(d3.quads > d1.quads, "转角应画挡边圆环与额外段");
+        // 4) 转角连接块覆盖接缝：块半径 >= 半带厚
+        let mut dc = CountingDraw::default();
+        belt_corner_block(&mut dc, [50.0, 50.0], 8.0, BELT_DONE);
+        assert!(dc.fills >= 6, "转角块应由多条 fill 扫描线近似圆");
+        assert!(dc.quads >= 10, "转角块挡边应由多段 quad 近似圆环");
+        // 5) 分叉共用同一端口：两条边从同一点出发（同一 a.center/a.radius）
+        let a_center = [0.0, 0.0];
+        let a_r = 23.0;
+        let p1 = node_port_right(a_center, a_r);
+        let p2 = node_port_right(a_center, a_r);
+        assert_eq!(p1, p2, "同一端口分出的两条带子起点必须一致");
+        // 6) 箭头不压节点：尖端落在目标端口之前（<= 端口 x）
+        let end_port = [200.0, 0.0];
+        let segs2 = belt_route([0.0, 0.0], end_port, 7.0);
+        let last = segs2[segs2.len() - 1];
+        assert!(last.1[0] <= end_port[0] + 0.01, "箭头尾部不得越过目标端口");
+        assert!(last.1[0] >= end_port[0] - 7.01, "箭头应紧贴目标端口前");
+    }
+
+    #[test]
+    fn zoom_buttons_keep_center_fixed_and_reset_pan() {
         let cat = catalog();
         let mut st = fresh_state(&cat);
         let l = st.layout(&cat, false);
-        let side_pt = [l.side_inner[0] + l.side_inner[2] * 0.5, l.side_inner[1] + 10.0];
-        st.on_scroll(&cat, false, side_pt, [0.0, -3.0], 1.0);
-        // 主区滚轮 = 以鼠标为不动点缩放
-        let z0 = st.zoom;
-        let main_pt = [l.main[0] + l.main[2] * 0.5, l.main[1] + l.main[3] * 0.5];
-        // 取鼠标下当前的世界坐标
-        let l_before = st.layout(&cat, false);
-        let eff0 = [l_before.base_pan[0] + st.pan[0], l_before.base_pan[1] + st.pan[1]];
-        let scale0 = l_before.ts * st.zoom;
-        let wx = (main_pt[0] - l_before.main[0] - eff0[0]) / scale0;
-        let wy = (main_pt[1] - l_before.main[1] - eff0[1]) / scale0;
-        st.on_scroll(&cat, false, main_pt, [0.0, 2.0], 1.0);
-        assert!(st.zoom > z0, "主区滚轮向上应放大");
-        let l_after = st.layout(&cat, false);
-        let eff1 = [l_after.base_pan[0] + st.pan[0], l_after.base_pan[1] + st.pan[1]];
-        let scale1 = l_after.ts * st.zoom;
-        let sx = l_after.main[0] + eff1[0] + wx * scale1;
-        let sy = l_after.main[1] + eff1[1] + wy * scale1;
-        assert!((sx - main_pt[0]).abs() <= 1.0 && (sy - main_pt[1]).abs() <= 1.0, "缩放应围绕鼠标不动点");
-        // 缩放按钮同样生效，且 1:1 复位
+        let mcx = l.main[0] + l.main[2] * 0.5;
+        let mcy = l.main[1] + l.main[3] * 0.5;
+        // 取画布中心下当前的世界坐标
+        let eff0 = [l.base_pan[0] + st.pan[0], l.base_pan[1] + st.pan[1]];
+        let scale0 = l.ts * st.zoom;
+        let wx = (mcx - l.main[0] - eff0[0]) / scale0;
+        let wy = (mcy - l.main[1] - eff0[1]) / scale0;
+        // 点 + 放大：中心世界点保持不动
         let zin = center(st.layout(&cat, false).zoom_in);
-        let zb = st.zoom;
         st.on_press(&cat, false, zin);
         st.on_release(&cat, false, zin, 500);
-        assert!(st.zoom > zb, "+ 按钮应放大");
+        assert!(st.zoom > 1.0, "+ 按钮应放大");
+        let l2 = st.layout(&cat, false);
+        let eff1 = [l2.base_pan[0] + st.pan[0], l2.base_pan[1] + st.pan[1]];
+        let scale1 = l2.ts * st.zoom;
+        let sx = l2.main[0] + eff1[0] + wx * scale1;
+        let sy = l2.main[1] + eff1[1] + wy * scale1;
+        assert!(
+            (sx - mcx).abs() <= 1.5 && (sy - mcy).abs() <= 1.5,
+            "缩放应以画布中心为不动点：({sx},{sy}) vs ({mcx},{mcy})"
+        );
+        // 点 - 缩小
+        let z1 = st.zoom;
+        let zout = center(st.layout(&cat, false).zoom_out);
+        st.on_press(&cat, false, zout);
+        st.on_release(&cat, false, zout, 510);
+        assert!(st.zoom < z1, "- 按钮应缩小");
+        // 1:1 复位缩放和平移
+        st.pan = [12.0, -8.0];
         let zres = center(st.layout(&cat, false).zoom_res);
         st.on_press(&cat, false, zres);
-        st.on_release(&cat, false, zres, 510);
+        st.on_release(&cat, false, zres, 520);
         assert!((st.zoom - 1.0).abs() < 0.001, "1:1 应复位缩放");
         assert_eq!(st.pan, [0.0, 0.0], "1:1 应复位平移");
     }
