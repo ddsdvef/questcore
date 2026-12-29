@@ -1,0 +1,9 @@
+{
+  "id": "questcore:kill_skeleton",
+  "chapter": "第一章 · 新手启程",
+  "title": "百步穿杨",
+  "description": "注意走位躲避箭矢，击杀 3 只骷髅。",
+  "objective": { "type": "kill", "target": "minecraft:skeleton", "count": 3 },
+  "prerequisites": ["questcore:kill_zombie"],
+  "reward": { "type": "item", "item": "minecraft:golden_apple", "count": 1 }
+}

@@ -1,0 +1,9 @@
+{
+  "id": "questcore:craft_planks",
+  "chapter": "第一章 · 新手启程",
+  "title": "木工入门",
+  "description": "把砍下的原木放进合成格，合成 8 块任意木板。",
+  "objective": { "type": "craft", "target": "#minecraft:planks", "count": 8 },
+  "prerequisites": [],
+  "reward": { "type": "item", "item": "minecraft:torch", "count": 8 }
+}

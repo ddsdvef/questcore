@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""把 questcore/ 目录推到 GitHub（只用 HTTPS + GitHub API，**不需要装 git**）。
+"""把整个 questcore/ 目录推到 GitHub（只用 HTTPS + GitHub API，**不需要装 git**）。
 
-用法（在 starguide/ 这一层里运行）：
+用法（在 questcore/ 这一层里运行）：
 
     GITHUB_TOKEN=ghp_xxxx python3 tools/push_github.py --repo starguide
 
@@ -92,7 +92,7 @@ def main():
     ap.add_argument("--repo", required=True, help="仓库名，例如 starguide")
     ap.add_argument("--owner", default=None, help="仓库所有者，默认 = token 对应的账号")
     ap.add_argument("--branch", default=None, help="分支名，默认用仓库的默认分支（新仓库一般是 main）")
-    ap.add_argument("--message", default="星引 Starguide：上传源码", help="commit 说明")
+    ap.add_argument("--message", default="QuestCore：上传源码", help="commit 说明")
     ap.add_argument("--token", default=os.environ.get("GITHUB_TOKEN"), help="或用环境变量 GITHUB_TOKEN")
     ap.add_argument("--private", action="store_true", help="建私有仓库（Actions 会扣免费额度）")
     ap.add_argument("--dry-run", action="store_true", help="只列出要传的文件")
@@ -102,7 +102,7 @@ def main():
 
     root = os.path.abspath(args.root)
     if not (os.path.isfile(os.path.join(root, "sunrise-mod.toml")) or os.path.isfile(os.path.join(root, "horizon-mod.toml"))):
-        raise SystemExit("在 %s 里没找到 sunrise-mod.toml —— 请先 cd 到 starguide/ 再跑这个脚本。" % root)
+        raise SystemExit("在 %s 里没找到 sunrise-mod.toml —— 请先 cd 到 questcore/ 再跑这个脚本。" % root)
 
     files = collect(root)
     total = sum(os.path.getsize(f) for _, f in files)
@@ -136,7 +136,7 @@ def main():
             raise SystemExit("仓库 %s/%s 不存在，而 --owner 不是你自己；请先在网页上把它建好。" % (owner, args.repo))
         body = {
             "name": args.repo,
-            "description": "QuestCore —— Starling 0.9.3 通用任务核心模组（纯 mod_api）",
+            "description": "QuestCore —— Sunrise/Starling 原生通用任务书模组",
             "private": bool(args.private),
             "auto_init": False,
             "has_issues": True,
@@ -210,8 +210,10 @@ def main():
     print("")
     print("✅ 上传成功：%s" % url)
     print("   提交：%s" % new_commit["sha"][:12])
+    print("COMMIT_SHA=" + new_commit["sha"])
+    print("OWNER=" + owner)
     print("   下一步：打开 %s/actions 看编译（第一次约 20–40 分钟）" % url)
-    print("   跑完在页面最下面 Artifacts → starguide-build 下载 zip，里面的 questcore.smod 就是要装的文件（预编译后 sha 需一致）。")
+    print("   跑完在页面最下面 Artifacts → questcore-build 下载 zip，里面的 questcore.smod 就是要装的文件。")
 
 
 if __name__ == "__main__":

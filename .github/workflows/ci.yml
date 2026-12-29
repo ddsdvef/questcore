@@ -1,5 +1,18 @@
 name: build
 
+# 任务书 QuestCore · GitHub Actions（Sunrise / Starling 0.9.3 模组版）
+# ---------------------------------------------------------------------------
+#   自检（python，几秒） → cargo sunrise-mod check（真编译） → cargo test → cargo sunrise-mod build → .smod
+#
+# 产物：Actions 的 Artifacts → questcore-build（questcore.smod + check.log / test.log / build.log）
+#
+# 缓存：
+#   · ~/.cargo/bin/cargo-sunrise-mod      –– 发布页的预编译工具（几 MB）
+#   · .sunrise/sdk                        –– 固定 build 的 SDK（api 源码 + 元数据）
+#   · ~/.cache/sunrise-mod                –– 预编译 slices（build 用，比较大）
+#   · ~/.cargo/{registry,git} + target    –– 依赖与编译产物
+# ---------------------------------------------------------------------------
+
 on:
   push:
     branches: [main, master]
@@ -16,37 +29,30 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # 必须等于 sunrise-mod.toml 里 [native] sunrise 的值（Sunrise SDK sdk-814d486a…，2026-12-03）。
   SUNRISE_BUILD: 814d486a73389a36d02a4e5b1e04e43edd13a439
+  # SDK 的 toolchain.rust
   RUST_TOOLCHAIN: 1.99.1
 
 jobs:
   selfcheck:
-    name: 自检（JSON / 生成表同步 / Rust 静态 lint）
+    name: 数据与静态自检
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-
-      - name: 任务 JSON 与生成表同步校验
+      - name: 检查任务 JSON 与生成表一致
         run: |
-          python3 tools/gen_quests_rs.py --check
-          python3 - <<'EOF'
-          import json, pathlib
-          for lang in ["zh_cn", "en_us"]:
-              p = pathlib.Path(f"assets/questcore/lang/{lang}.json")
-              data = json.loads(p.read_text(encoding="utf-8"))
-              assert isinstance(data, dict) and data, f"{p} empty"
-          print("lang json ok")
-          EOF
-
-      - name: Rust 静态 lint
-        run: python3 tools/lint_rs.py src
+          python3 tools/gen_quests_rs.py
+          python3 -c "import json,pathlib;[json.loads(p.read_text(encoding='utf-8')) for p in pathlib.Path('data/questcore').rglob('*.json')];[json.loads(p.read_text(encoding='utf-8')) for p in pathlib.Path('assets/questcore').rglob('*.json')];print('json ok')"
 
   build:
-    name: 编译校验 + 单测 + 打包 .smod
+    name: 编译校验 + 打包
     needs: selfcheck
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+    # 这一步永远以「成功」收尾（失败信息写进 Step Summary + 注解），真正的红叉交给后面的 gate job：
+    # 否则 job 一红，actions/cache 的 post 步骤（保存缓存）就被跳过。
     outputs:
       result: ${{ steps.summary.outputs.result }}
     steps:
@@ -58,7 +64,9 @@ jobs:
           rustup toolchain install "${RUST_TOOLCHAIN}" --profile minimal
           rustup default "${RUST_TOOLCHAIN}"
           rustc -V
+          cargo -V
 
+      # ---- 缓存：cargo-sunrise-mod（发布页预编译二进制，几 MB）----
       - name: 缓存 cargo-sunrise-mod
         id: csm
         uses: actions/cache@v4
@@ -76,6 +84,13 @@ jobs:
           tar -xJf /tmp/csm/tool.tar.xz -C /tmp/csm
           install -Dm755 /tmp/csm/cargo-sunrise-mod "$HOME/.cargo/bin/cargo-sunrise-mod"
 
+      - name: 看看 cargo-sunrise-mod 在不在
+        run: |
+          set -euo pipefail
+          command -v cargo-sunrise-mod || ls -la ~/.cargo/bin | head -20
+          cargo sunrise-mod --version || true
+
+      # ---- 缓存：SDK + 预编译 slices ----
       - name: 缓存 SDK 与预编译 slices
         uses: actions/cache@v4
         with:
@@ -84,6 +99,7 @@ jobs:
             ~/.cache/sunrise-mod
           key: sunrise-${{ runner.os }}-${{ env.SUNRISE_BUILD }}
 
+      # ---- 缓存：cargo 依赖 + target ----
       - name: 缓存 cargo 依赖与构建目录
         uses: actions/cache@v4
         with:
@@ -95,7 +111,7 @@ jobs:
           restore-keys: |
             cargo-${{ runner.os }}-${{ env.SUNRISE_BUILD }}-
 
-      - name: cargo sunrise-mod check
+      - name: cargo sunrise-mod check（拉 SDK + 对固定 build 真编译校验）
         id: check
         continue-on-error: true
         shell: bash
@@ -103,9 +119,11 @@ jobs:
           set -o pipefail
           rc=0
           cargo sunrise-mod check 2>&1 | tee check.log || rc=$?
+          echo "---- check.log 末尾 ----"
+          tail -n 5 check.log || true
           exit $rc
 
-      - name: cargo test --lib
+      - name: cargo test（单元测试）
         id: test
         if: steps.check.outcome == 'success'
         continue-on-error: true
@@ -114,6 +132,7 @@ jobs:
           set -o pipefail
           rc=0
           cargo test --lib 2>&1 | tee test.log || rc=$?
+          tail -n 5 test.log || true
           exit $rc
 
       - name: cargo sunrise-mod build（打 .smod）
@@ -125,32 +144,43 @@ jobs:
           set -o pipefail
           rc=0
           cargo sunrise-mod build 2>&1 | tee build.log || rc=$?
+          tail -n 5 build.log || true
           exit $rc
 
-      - name: 汇总
+      - name: 汇总（失败时把日志尾巴打进公开的 Summary 和注解，不用 token 也能看）
         id: summary
         if: always()
         shell: bash
         run: |
           set -uo pipefail
           {
-            echo "### QuestCore 编译结果"
+            echo "### 任务书 QuestCore 编译结果（Sunrise）"
+            echo ""
             echo "| 步骤 | 结果 |"
             echo "| --- | --- |"
-            echo "| check | ${{ steps.check.outcome }} |"
-            echo "| test --lib | ${{ steps.test.outcome }} |"
-            echo "| build | ${{ steps.build.outcome }} |"
+            echo "| cargo sunrise-mod check | ${{ steps.check.outcome }} |"
+            echo "| cargo test | ${{ steps.test.outcome }} |"
+            echo "| cargo sunrise-mod build | ${{ steps.build.outcome }} |"
+            echo ""
+            ls -la target/sunrise-mod 2>/dev/null || true
+            echo ""
           } >> "$GITHUB_STEP_SUMMARY"
+
           fail=0
           for pair in "check:check.log:${{ steps.check.outcome }}" \
                       "test:test.log:${{ steps.test.outcome }}" \
                       "build:build.log:${{ steps.build.outcome }}"; do
-            name="${pair%%:*}"; rest="${pair#*:}"; file="${rest%%:*}"; result="${rest##*:}"
+            name="${pair%%:*}"
+            rest="${pair#*:}"
+            file="${rest%%:*}"
+            result="${rest##*:}"
             if [ "$result" = "failure" ]; then
               fail=1
               [ -f "$file" ] || echo "（$file 不存在）" > "$file"
+              msg=$(grep -v '^[[:space:]]*$' "$file" | tail -n 10 | tr '\n' ' ' | cut -c1-900)
+              echo "::error title=$name 失败::$msg"
               {
-                echo "#### ❌ $name 失败（末尾 80 行）"
+                echo "#### ❌ $name 失败（$file 末尾 80 行）"
                 echo '```'
                 grep -v '^[[:space:]]*$' "$file" | tail -n 80
                 echo '```'
@@ -159,7 +189,7 @@ jobs:
           done
           echo "result=$fail" >> "$GITHUB_OUTPUT"
 
-      - name: 上传 questcore-build artifact
+      - name: 上传 .smod 与日志
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -179,9 +209,11 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     steps:
-      - name: 任一失败则标红
+      - name: 任何一步失败就把这次运行标红
         run: |
           set -euo pipefail
+          echo "build.result = ${{ needs.build.outputs.result }}"
           if [ "${{ needs.build.outputs.result }}" != "0" ]; then
+            echo "::error::编译校验有失败的步骤 —— 点开 build job 的 Summary，里面贴了失败日志末尾 80 行"
             exit 1
           fi

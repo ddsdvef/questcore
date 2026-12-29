@@ -1,0 +1,9 @@
+{
+  "id": "questcore:kill_zombie",
+  "chapter": "第一章 · 新手启程",
+  "title": "夜晚试炼",
+  "description": "夜幕降临后外出迎战，击杀 3 只僵尸。",
+  "objective": { "type": "kill", "target": "minecraft:zombie", "count": 3 },
+  "prerequisites": ["questcore:mine_stone"],
+  "reward": { "type": "xp", "count": 40 }
+}

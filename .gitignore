@@ -1,6 +1,4 @@
-/.sunrise
 /target
-/.horizon
+/.sunrise
 __pycache__/
 *.pyc
-*.log

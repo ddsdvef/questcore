@@ -1,35 +1,9 @@
 {
   "id": "questcore:mine_stone",
-  "order": 20,
-  "category": "explore",
-  "priority": 80,
-  "branch": "main",
-  "optional": false,
-  "title": "第二步：挖掘石头",
-  "desc": "完成采集原木后解锁：挖掘 16 块石头",
-  "icon": "minecraft:cobblestone",
-  "requires": [
-    "questcore:collect_logs"
-  ],
-  "objectives": [
-    {
-      "type": "break",
-      "match": [
-        "minecraft:stone"
-      ],
-      "count": 16,
-      "label": "石头"
-    }
-  ],
-  "rewards": [
-    {
-      "type": "item",
-      "id": "minecraft:torch",
-      "count": 8
-    },
-    {
-      "type": "xp",
-      "points": 30
-    }
-  ]
+  "chapter": "第一章 · 新手启程",
+  "title": "石器时代",
+  "description": "制作木镐后向下挖掘，破坏 10 块石头。",
+  "objective": { "type": "break", "target": "minecraft:stone", "count": 10 },
+  "prerequisites": ["questcore:craft_planks"],
+  "reward": { "type": "item", "item": "minecraft:iron_ingot", "count": 2 }
 }
