@@ -1,6 +1,7 @@
 {
   "id": "questcore:mine_stone",
-  "chapter": "第一章 · 新手启程",
+  "group": "第一章 · 新手启程",
+  "chapter": "石器时代",
   "title": "石器时代",
   "subtitle": "第二步：石器时代",
   "short_hint": "向下挖掘石头，攒够圆石类石料。",

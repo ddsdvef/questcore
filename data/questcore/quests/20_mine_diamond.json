@@ -1,6 +1,7 @@
 {
   "id": "questcore:mine_diamond",
-  "chapter": "第三章 · 地下探险",
+  "group": "第三章 · 地下探险",
+  "chapter": "深岩宝藏",
   "title": "闪耀深岩",
   "subtitle": "第八步：闪耀深岩",
   "short_hint": "带着铁镐，破坏 3 块钻石矿石。",

@@ -1,6 +1,7 @@
 {
   "id": "questcore:craft_fence",
-  "chapter": "第一章 · 新手启程",
+  "group": "第一章 · 新手启程",
+  "chapter": "初入荒野",
   "title": "围栏小院",
   "subtitle": "支线：围栏小院",
   "short_hint": "用木棍和木板合成 4 段橡木围栏。",

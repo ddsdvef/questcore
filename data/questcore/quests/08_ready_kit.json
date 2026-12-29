@@ -1,6 +1,7 @@
 {
   "id": "questcore:ready_kit",
-  "chapter": "第一章 · 新手启程",
+  "group": "第一章 · 新手启程",
+  "chapter": "石器时代",
   "title": "整装待发",
   "subtitle": "汇流：整装待发",
   "short_hint": "镐、剑、工作台齐备后再去挖 5 块煤矿。",

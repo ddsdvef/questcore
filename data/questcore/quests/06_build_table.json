@@ -1,6 +1,7 @@
 {
   "id": "questcore:build_table",
-  "chapter": "第一章 · 新手启程",
+  "group": "第一章 · 新手启程",
+  "chapter": "初入荒野",
   "title": "安家立业",
   "subtitle": "并行：工作台",
   "short_hint": "把 4 块木板摆进合成格，做一个工作台。",

@@ -40,12 +40,37 @@ fn bundled_quests_all_load_clean() {
     let cat = build_catalog(crate::quests_gen::QUEST_SOURCES);
     assert!(cat.errors.is_empty(), "内置任务应零错误，实际: {:?}", cat.errors);
     assert!(cat.quests.len() >= 18, "至少 3 章，实际 {} 任务", cat.quests.len());
-    assert!(cat.chapters.len() >= 2 && cat.chapters.len() <= 3, "应为 2~3 章，实际 {}", cat.chapters.len());
-    // 每章 5~8 个任务
+    // 层级：章节组 -> 章节 -> 任务
+    assert_eq!(cat.groups.len(), 3, "应为 3 个章节组，实际 {:?}", cat.groups);
+    assert_eq!(cat.chapters.len(), 4, "应为 4 个章节，实际 {:?}", cat.chapters);
+    assert_eq!(
+        cat.chapter_group.len(),
+        cat.chapters.len(),
+        "chapter_group 必须与 chapters 一一对应"
+    );
+    assert_eq!(cat.group_chapters.len(), cat.groups.len(), "每个组应有章节列表");
+    // 每个章节 4~8 个任务节点
     for (ci, ch) in cat.chapters.iter().enumerate() {
-        let n = cat.quests.iter().filter(|q| &q.chapter == ch).count();
-        assert!(n >= 5 && n <= 8, "章节 {ci}「{ch}」任务数应在 5~8，实际 {n}");
+        let n = cat
+            .quests
+            .iter()
+            .filter(|q| &q.chapter == ch && q.group == cat.chapter_group[ci])
+            .count();
+        assert!(n >= 4 && n <= 8, "章节 {ci}「{ch}」任务数应在 4~8，实际 {n}");
     }
+    // 每个任务都有非空 group 与 chapter，且 chapter 归属自己声明的组
+    for q in &cat.quests {
+        assert!(!q.group.is_empty(), "{} 缺 group", q.id);
+        assert!(!q.chapter.is_empty(), "{} 缺 chapter", q.id);
+        let ci = cat.chapters.iter().position(|c| c == &q.chapter).unwrap();
+        assert_eq!(&cat.chapter_group[ci], &q.group, "{} 的章节归属组不一致", q.id);
+        let gi = cat.group_index_of_chapter(ci).unwrap();
+        assert!(cat.group_chapters[gi].contains(&ci), "组应含该章节索引");
+    }
+    // 章节组下的章节数与章节组映射一致
+    let mut all: Vec<usize> = cat.group_chapters.iter().flatten().copied().collect();
+    all.sort_unstable();
+    assert_eq!(all, (0..cat.chapters.len()).collect::<Vec<_>>(), "所有章节应恰好归属一个组");
 }
 
 #[test]

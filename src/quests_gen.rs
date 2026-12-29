@@ -2,7 +2,8 @@
 pub const QUEST_SOURCES: &[(&str, &str)] = &[
     ("01_craft_planks.json", r###"{
   "id": "questcore:craft_planks",
-  "chapter": "第一章 · 新手启程",
+  "group": "第一章 · 新手启程",
+  "chapter": "初入荒野",
   "title": "木工入门",
   "subtitle": "第一步：木工入门",
   "short_hint": "砍树得原木，在背包合成格把原木做成木板。",
@@ -22,7 +23,8 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
 }"###),
     ("02_mine_stone.json", r###"{
   "id": "questcore:mine_stone",
-  "chapter": "第一章 · 新手启程",
+  "group": "第一章 · 新手启程",
+  "chapter": "石器时代",
   "title": "石器时代",
   "subtitle": "第二步：石器时代",
   "short_hint": "向下挖掘石头，攒够圆石类石料。",
@@ -44,7 +46,8 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
 }"###),
     ("03_gather_log.json", r###"{
   "id": "questcore:gather_log",
-  "chapter": "第一章 · 新手启程",
+  "group": "第一章 · 新手启程",
+  "chapter": "初入荒野",
   "title": "伐木伐木",
   "subtitle": "支线：木材储备",
   "short_hint": "找棵树，砍 6 块原木备用。",
@@ -66,7 +69,8 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
 }"###),
     ("04_craft_pickaxe.json", r###"{
   "id": "questcore:craft_pickaxe",
-  "chapter": "第一章 · 新手启程",
+  "group": "第一章 · 新手启程",
+  "chapter": "石器时代",
   "title": "打造利器",
   "subtitle": "第三步：打造利器",
   "short_hint": "用木棍与石料在工作台合成石镐。",
@@ -87,7 +91,8 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
 }"###),
     ("05_craft_sword.json", r###"{
   "id": "questcore:craft_sword",
-  "chapter": "第一章 · 新手启程",
+  "group": "第一章 · 新手启程",
+  "chapter": "石器时代",
   "title": "护身兵刃",
   "subtitle": "并行：护身兵刃",
   "short_hint": "再合一把石剑，夜晚才有底气出门。",
@@ -108,7 +113,8 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
 }"###),
     ("06_build_table.json", r###"{
   "id": "questcore:build_table",
-  "chapter": "第一章 · 新手启程",
+  "group": "第一章 · 新手启程",
+  "chapter": "初入荒野",
   "title": "安家立业",
   "subtitle": "并行：工作台",
   "short_hint": "把 4 块木板摆进合成格，做一个工作台。",
@@ -130,7 +136,8 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
 }"###),
     ("07_craft_fence.json", r###"{
   "id": "questcore:craft_fence",
-  "chapter": "第一章 · 新手启程",
+  "group": "第一章 · 新手启程",
+  "chapter": "初入荒野",
   "title": "围栏小院",
   "subtitle": "支线：围栏小院",
   "short_hint": "用木棍和木板合成 4 段橡木围栏。",
@@ -151,7 +158,8 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
 }"###),
     ("08_ready_kit.json", r###"{
   "id": "questcore:ready_kit",
-  "chapter": "第一章 · 新手启程",
+  "group": "第一章 · 新手启程",
+  "chapter": "石器时代",
   "title": "整装待发",
   "subtitle": "汇流：整装待发",
   "short_hint": "镐、剑、工作台齐备后再去挖 5 块煤矿。",
@@ -175,7 +183,8 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
 }"###),
     ("09_kill_zombie.json", r###"{
   "id": "questcore:kill_zombie",
-  "chapter": "第二章 · 猎魔试炼",
+  "group": "第二章 · 猎魔试炼",
+  "chapter": "夜之试炼",
   "title": "夜晚试炼",
   "subtitle": "第四步：夜晚试炼",
   "short_hint": "夜幕降临后外出迎战，击杀 3 只僵尸。",
@@ -196,7 +205,8 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
 }"###),
     ("10_kill_skeleton.json", r###"{
   "id": "questcore:kill_skeleton",
-  "chapter": "第二章 · 猎魔试炼",
+  "group": "第二章 · 猎魔试炼",
+  "chapter": "夜之试炼",
   "title": "百步穿杨",
   "subtitle": "第五步：百步穿杨",
   "short_hint": "注意走位躲避箭矢，击杀 3 只骷髅。",
@@ -218,7 +228,8 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
 }"###),
     ("11_kill_spider.json", r###"{
   "id": "questcore:kill_spider",
-  "chapter": "第二章 · 猎魔试炼",
+  "group": "第二章 · 猎魔试炼",
+  "chapter": "夜之试炼",
   "title": "洞穴清道夫",
   "subtitle": "并行：洞穴清道夫",
   "short_hint": "洞穴里遇到蜘蛛就清掉，击杀 3 只。",
@@ -240,7 +251,8 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
 }"###),
     ("12_craft_bow.json", r###"{
   "id": "questcore:craft_bow",
-  "chapter": "第二章 · 猎魔试炼",
+  "group": "第二章 · 猎魔试炼",
+  "chapter": "夜之试炼",
   "title": "自制猎弓",
   "subtitle": "支线：自制猎弓",
   "short_hint": "用木棍和线合成 1 把弓。",
@@ -262,7 +274,8 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
 }"###),
     ("13_kill_creeper.json", r###"{
   "id": "questcore:kill_creeper",
-  "chapter": "第二章 · 猎魔试炼",
+  "group": "第二章 · 猎魔试炼",
+  "chapter": "夜之试炼",
   "title": "拆弹专家",
   "subtitle": "并行：拆弹专家",
   "short_hint": "别让它贴脸！击杀 2 只苦力怕。",
@@ -284,7 +297,8 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
 }"###),
     ("14_hunt_sheep.json", r###"{
   "id": "questcore:hunt_sheep",
-  "chapter": "第二章 · 猎魔试炼",
+  "group": "第二章 · 猎魔试炼",
+  "chapter": "夜之试炼",
   "title": "羊毛储备",
   "subtitle": "支线：羊毛储备",
   "short_hint": "顺手击杀 3 只羊，取 4 块白色羊毛。",
@@ -306,7 +320,8 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
 }"###),
     ("15_night_champion.json", r###"{
   "id": "questcore:night_champion",
-  "chapter": "第二章 · 猎魔试炼",
+  "group": "第二章 · 猎魔试炼",
+  "chapter": "夜之试炼",
   "title": "夜之行者",
   "subtitle": "汇流：夜之行者",
   "short_hint": "弓做好、苦力怕清完，再去扫 6 只苦力怕或蜘蛛。",
@@ -329,7 +344,8 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
 }"###),
     ("16_mine_iron.json", r###"{
   "id": "questcore:mine_iron",
-  "chapter": "第三章 · 地下探险",
+  "group": "第三章 · 地下探险",
+  "chapter": "深岩宝藏",
   "title": "深入矿层",
   "subtitle": "第六步：深入矿层",
   "short_hint": "带着镐下矿，破坏 5 块铁矿石。",
@@ -351,7 +367,8 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
 }"###),
     ("17_mine_coal.json", r###"{
   "id": "questcore:mine_coal",
-  "chapter": "第三章 · 地下探险",
+  "group": "第三章 · 地下探险",
+  "chapter": "深岩宝藏",
   "title": "能源储备",
   "subtitle": "并行：能源储备",
   "short_hint": "再挖 6 块煤矿石，照明与熔炼都要用。",
@@ -373,7 +390,8 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
 }"###),
     ("18_dig_gravel.json", r###"{
   "id": "questcore:dig_gravel",
-  "chapter": "第三章 · 地下探险",
+  "group": "第三章 · 地下探险",
+  "chapter": "深岩宝藏",
   "title": "沙砾淘金",
   "subtitle": "支线：沙砾淘金",
   "short_hint": "挖 8 块沙砾，看看能筛出多少燧石。",
@@ -395,7 +413,8 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
 }"###),
     ("19_craft_iron_pickaxe.json", r###"{
   "id": "questcore:craft_iron_pickaxe",
-  "chapter": "第三章 · 地下探险",
+  "group": "第三章 · 地下探险",
+  "chapter": "深岩宝藏",
   "title": "铁镐进阶",
   "subtitle": "第七步：铁镐进阶",
   "short_hint": "用铁锭和木棍合成 1 把铁镐。",
@@ -416,7 +435,8 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
 }"###),
     ("20_mine_diamond.json", r###"{
   "id": "questcore:mine_diamond",
-  "chapter": "第三章 · 地下探险",
+  "group": "第三章 · 地下探险",
+  "chapter": "深岩宝藏",
   "title": "闪耀深岩",
   "subtitle": "第八步：闪耀深岩",
   "short_hint": "带着铁镐，破坏 3 块钻石矿石。",
@@ -438,7 +458,8 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
 }"###),
     ("21_craft_diamond_sword.json", r###"{
   "id": "questcore:craft_diamond_sword",
-  "chapter": "第三章 · 地下探险",
+  "group": "第三章 · 地下探险",
+  "chapter": "深岩宝藏",
   "title": "钻石锋刃",
   "subtitle": "并行：钻石锋刃",
   "short_hint": "用钻石与木棍合成 1 把钻石剑。",
@@ -459,7 +480,8 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
 }"###),
     ("22_craft_diamond_pickaxe.json", r###"{
   "id": "questcore:craft_diamond_pickaxe",
-  "chapter": "第三章 · 地下探险",
+  "group": "第三章 · 地下探险",
+  "chapter": "深岩宝藏",
   "title": "钻石镐头",
   "subtitle": "并行：钻石镐头",
   "short_hint": "用钻石与木棍合成 1 把钻石镐。",
@@ -480,7 +502,8 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
 }"###),
     ("23_mine_obsidian.json", r###"{
   "id": "questcore:mine_obsidian",
-  "chapter": "第三章 · 地下探险",
+  "group": "第三章 · 地下探险",
+  "chapter": "深岩宝藏",
   "title": "黑曜终章",
   "subtitle": "汇流：黑曜终章",
   "short_hint": "钻石剑、钻石镐都备好，采 3 块黑曜石收尾。",

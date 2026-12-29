@@ -211,9 +211,9 @@ impl Hooks for QuestCoreMod {
         // 首次解析内置任务目录并一次性写入日志（错误只记日志与跳过，绝不 panic）
         let cat = quest_def::catalog();
         if cat.errors.is_empty() {
-            log::info!(target: "questcore", "catalog loaded: {} quests, {} chapters", cat.quests.len(), cat.chapters.len());
+            log::info!(target: "questcore", "catalog loaded: {} groups, {} chapters, {} quests", cat.groups.len(), cat.chapters.len(), cat.quests.len());
         } else {
-            log::warn!(target: "questcore", "catalog loaded with {} issue(s): {} quests kept, {} chapters", cat.errors.len(), cat.quests.len(), cat.chapters.len());
+            log::warn!(target: "questcore", "catalog loaded with {} issue(s): {} quests kept, {} chapters, {} groups", cat.errors.len(), cat.quests.len(), cat.chapters.len(), cat.groups.len());
             for err in &cat.errors {
                 log::error!(target: "questcore", "quest skipped: {}", err);
             }

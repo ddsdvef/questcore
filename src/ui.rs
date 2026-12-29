@@ -1,19 +1,22 @@
-//! 任务书全屏界面（FTB 式紧凑布局）：左侧章节树 + 主区圆形任务节点图 + 详情弹窗。
+//! 任务书全屏界面（FTB 式）：左侧章节组/章节树 + 主区圆形任务节点图 + 详情弹窗。
 //!
 //! 铁律：
 //! - 客户端只读服务端同步的 `QuestProgress`（含服务端下发的 `synced_view` 状态/进度），
 //!   绝不本地推导解锁/完成/可领取状态，绝不修改进度附件。
 //! - 追踪 / 取消追踪 / 领奖动作只生成命令字符串进入 `lib.rs` 的命令队列，由 `client_tick_pre` 统一发送。
 //! - 绘制几何与命中测试共用同一套 `Layout` 纯函数几何，保证大字模式 / 任意窗口尺寸下点击位置精确。
-//! - 触摸手势：按下只记录候选；拖动累计位移 ≥7px 取消本次点按；
-//!   松开时位移 <7px 且仍落在原目标才触发。
-//! - 侧边栏任务行只选中 / 高亮 / 把画布定位到对应节点，不打开详情弹窗；
+//! - 数据层级：章节组 Group -> 章节 Chapter -> 任务 Quest。侧栏只列组和章节，绝不列单个任务；
+//!   点击章节行 = 切换右侧画布到该章节的任务节点图（唯一入口），绝不弹详情弹窗；
 //!   只有点击画布上的圆形节点或底栏「详情」按钮才打开详情弹窗。
-//! - 领取/追踪命令一律发送**短任务 id**（`craft_planks`），服务端 `canon_id` 自动补 `questcore:`；
-//!   命令 usage 用 greedy `text`（见 `commands.rs`），因此完整带冒号 id 也不会再出现语法报错。
+//! - 顶部安全区：避开启动器左上 H/... 与右上 Back 按钮；当前「组 · 章节」标题居中显示在安全区里。
+//! - 触摸手势：按下只记录候选；拖动累计位移 ≥7px 取消本次点按；松开时位移 <7px 且仍落在原目标才触发。
+//! - 手机纵向滑动会被 Sunrise 的 TouchPointer 判成 Scroll（只发滚轮），`screen_mouse_dragged_pre`
+//!   拖动不可靠，因此在画布左下角另加方向平移按钮（↑↓←→ 居中）兜底；鼠标拖动与滚轮缩放照常保留。
+//! - 未解锁节点保留物品图标，只在右下角叠小锁徽章（不替换成大锁头）。
+//! - 依赖连线是「运输带/传送带」风格：粗带 + 斜纹分段 + 方向箭头；完成绿、追踪金、未完成灰。
+//! - 领取/追踪命令一律发送**短任务 id**（`craft_planks`），服务端 `canon_id` 自动补 `questcore:`。
 //! - 关闭界面不再放屏幕内按钮：使用启动器原生 Back / Esc（`screen_key_pressed_pre`）。
-//! - HUD 折叠开关放在底栏（游戏内 HUD 无触摸点击钩子，不能伪造 HUD 点击）。
-//! - DrawContext 没有 circle/line API：圆与圆环用 `fill` 扫描线 + `quad` 扇形近似，线段用 `quad`/`fill`。
+//! - DrawContext 没有 circle/line API：圆与圆环用 `fill` 扫描线 + `quad` 扇形近似，线段用 `quad`。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::TAU;
@@ -29,6 +32,10 @@ use crate::quest_def::{
 
 pub const DRAG_THRESHOLD: f32 = 7.0;
 pub const BANNER_TICKS: u32 = 50; // 20 tick/s -> 50 tick = 2.5 秒
+/// 方向平移按钮每次点击移动的屏幕像素（ts=1）。
+pub const PAN_STEP: f32 = 56.0;
+/// 顶部安全区基础高度（ts=1）：避开左上 H/... 与右上 Back。
+pub const TOP_SAFE: f32 = 26.0;
 
 const COL_BACKDROP: u32 = 0xE60A0D14;
 const COL_PANEL: u32 = 0xF0161B26;
@@ -37,21 +44,24 @@ const COL_ACCENT: u32 = 0xFFE0B84C;
 const COL_TEXT: u32 = 0xFFF2F4F8;
 const COL_MUTED: u32 = 0xFFAAB2C0;
 const COL_DIM: u32 = 0xFF727C8C;
-const COL_ROW: u32 = 0xFF1D2434;
 const COL_ROW_SEL: u32 = 0xFF2C3A54;
 const COL_CHAPTER: u32 = 0xFF263247;
+const COL_GROUP: u32 = 0xFF2F3B52;
 const COL_BTN: u32 = 0xFF2C3750;
 const COL_BTN_GOLD: u32 = 0xFF6E5622;
 const COL_BTN_GREEN: u32 = 0xFF2B5A38;
 const COL_BTN_DISABLED: u32 = 0xFF2A2F3A;
 const COL_TRACK: u32 = 0xFF12161E;
 const COL_THUMB: u32 = 0xFF8894AA;
-const COL_EDGE: u32 = 0xFF5A6880;
-const COL_EDGE_DONE: u32 = 0xFF7CE38B;
 const COL_RING_LOCKED: u32 = 0xFF5B6578;
 const COL_RING_INPROG: u32 = 0xFF4A90E2;
 const COL_RING_READY: u32 = 0xFFFFD866;
 const COL_RING_DONE: u32 = 0xFF6EDB8A;
+
+/// 运输带（传送带）连线配色：`(带体, 斜纹, 箭头)`。
+pub const BELT_TRACKED: (u32, u32, u32) = (0xFF6E5622, 0xFFE0B84C, 0xFFFFE9A3);
+pub const BELT_DONE: (u32, u32, u32) = (0xFF2B5A38, 0xFF7CE38B, 0xFFB7F5C2);
+pub const BELT_PENDING: (u32, u32, u32) = (0xFF2A3242, 0xFF5A6880, 0xFF8894AA);
 
 /// 世界坐标（zoom=1、ts=1）下的节点单元：圆形节点 + 下方两行文字。
 const CELL_W: f32 = 64.0;
@@ -68,18 +78,24 @@ pub enum HitTarget {
     ZoomIn,
     ZoomOut,
     ZoomRes,
-    ChapterHdr(usize),
-    SideQuest(usize),
+    PanUp,
+    PanDown,
+    PanLeft,
+    PanRight,
+    PanCenter,
+    GroupHdr(usize),
+    ChapterRow(usize),
     Node(usize),
     PopupClaim(usize),
     PopupTrack(usize),
     PopupBack,
 }
 
+/// 侧栏行：只有章节组头与章节行，绝不含单个任务。
 #[derive(Clone, Debug)]
 pub struct SideRow {
+    pub group: Option<usize>,
     pub chapter: Option<usize>,
-    pub quest: Option<usize>,
     pub expanded: bool,
     pub rect: [f32; 4],
 }
@@ -106,17 +122,28 @@ pub struct PopupRect {
 pub struct Layout {
     pub ts: f32,
     pub row_h: f32,
+    /// 顶部安全区下沿（内容从它下面开始）。
+    pub top_safe: f32,
+    /// 顶部居中的「组 · 章节」标题栏。
+    pub title_bar: [f32; 4],
     pub panel: [f32; 4],
     pub side: [f32; 4],
     pub side_inner: [f32; 4],
     pub side_rows: Vec<SideRow>,
     pub side_max_scroll: f32,
     pub main: [f32; 4],
+    /// 画布自动居中基准偏移（`st.pan` 是在它之上的用户偏移）。
+    pub base_pan: [f32; 2],
     pub nodes: Vec<NodeCircle>,
     pub edges: Vec<(usize, usize)>,
     pub zoom_in: [f32; 4],
     pub zoom_out: [f32; 4],
     pub zoom_res: [f32; 4],
+    pub pan_up: [f32; 4],
+    pub pan_down: [f32; 4],
+    pub pan_left: [f32; 4],
+    pub pan_right: [f32; 4],
+    pub pan_center: [f32; 4],
     pub side_toggle: [f32; 4],
     pub hud_toggle: [f32; 4],
     pub detail_btn: [f32; 4],
@@ -125,16 +152,47 @@ pub struct Layout {
     pub popup: Option<PopupRect>,
 }
 
+/// 某章节下的任务索引：同时匹配章节名与所属组名（防止不同组出现同名章节串台）。
 pub fn chapter_quest_indices(cat: &QuestCatalog, chapter_idx: usize) -> Vec<usize> {
-    let Some(ch) = cat.chapters.get(chapter_idx) else {
+    let (Some(ch), Some(grp)) = (
+        cat.chapters.get(chapter_idx),
+        cat.chapter_group.get(chapter_idx),
+    ) else {
         return Vec::new();
     };
     cat.quests
         .iter()
         .enumerate()
-        .filter(|(_, q)| &q.chapter == ch)
+        .filter(|(_, q)| &q.chapter == ch && &q.group == grp)
         .map(|(i, _)| i)
         .collect()
+}
+
+/// 章节组下的全部任务索引。
+pub fn group_quest_indices(cat: &QuestCatalog, group_idx: usize) -> Vec<usize> {
+    let Some(g) = cat.groups.get(group_idx) else {
+        return Vec::new();
+    };
+    cat.quests
+        .iter()
+        .enumerate()
+        .filter(|(_, q)| &q.group == g)
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// 顶部标题文案：`组 · 章节`（无组名时只显示章节）。
+pub fn chapter_title(cat: &QuestCatalog, chapter_idx: usize) -> String {
+    let ch = cat.chapters.get(chapter_idx).cloned().unwrap_or_default();
+    let grp = cat
+        .group_index_of_chapter(chapter_idx)
+        .and_then(|gi| cat.groups.get(gi).cloned())
+        .unwrap_or_default();
+    if grp.is_empty() {
+        ch
+    } else {
+        format!("{grp} · {ch}")
+    }
 }
 
 fn intersects_vert(inner_y: f32, inner_h: f32, y: f32, h: f32) -> bool {
@@ -147,7 +205,10 @@ fn rects_intersect(a: [f32; 4], b: [f32; 4]) -> bool {
 
 /// 主区内章节任务的层级（同一章内限制于 `prerequisites` 在同章的深度；跨章前置视为第 0 层）。
 fn chapter_layers(cat: &QuestCatalog, chapter_idx: usize, qis: &[usize]) -> Vec<usize> {
-    let Some(ch) = cat.chapters.get(chapter_idx) else {
+    let (Some(ch), Some(grp)) = (
+        cat.chapters.get(chapter_idx),
+        cat.chapter_group.get(chapter_idx),
+    ) else {
         return Vec::new();
     };
     let mut layers: Vec<usize> = Vec::new();
@@ -157,7 +218,7 @@ fn chapter_layers(cat: &QuestCatalog, chapter_idx: usize, qis: &[usize]) -> Vec<
         let mut layer = 0usize;
         for p in &q.prerequisites {
             if let Some(pi) = cat.find(p) {
-                if &cat.quests[pi].chapter == ch {
+                if &cat.quests[pi].chapter == ch && &cat.quests[pi].group == grp {
                     for j in 0..qis.len() {
                         if qis[j] == pi {
                             layer = layer.max(layers[j] + 1);
@@ -234,6 +295,29 @@ pub fn chapter_world_layout(
     out
 }
 
+/// 让某章节的节点图在主区自动居中的 pan 基准（`st.pan` 默认 `[0,0]` 即居中）。
+pub fn centered_pan(cat: &QuestCatalog, chapter_idx: usize, main: [f32; 4], scale: f32) -> [f32; 2] {
+    let (world, _) = chapter_world_layout(cat, chapter_idx);
+    if world.is_empty() {
+        return [12.0, 12.0];
+    }
+    let mut min_x = f32::MAX;
+    let mut min_y = f32::MAX;
+    let mut max_x = f32::MIN;
+    let mut max_y = f32::MIN;
+    for w in &world {
+        min_x = min_x.min(w.wx);
+        min_y = min_y.min(w.wy);
+        max_x = max_x.max(w.wx + CELL_W);
+        max_y = max_y.max(w.wy + CELL_H);
+    }
+    let bw = (max_x - min_x) * scale;
+    let bh = (max_y - min_y) * scale;
+    let pan_x = (main[2] - bw) * 0.5 - min_x * scale;
+    let pan_y = (main[3] - bh) * 0.5 - min_y * scale;
+    [pan_x, pan_y]
+}
+
 /// 当前追踪任务的前置链（`(前置 id, 子任务 id)` 集合），用于高亮追踪路径。
 pub fn tracked_chain(cat: &QuestCatalog, tracked_id: Option<&str>) -> BTreeSet<(String, String)> {
     let mut out = BTreeSet::new();
@@ -259,17 +343,52 @@ pub fn tracked_chain(cat: &QuestCatalog, tracked_id: Option<&str>) -> BTreeSet<(
     out
 }
 
+/// 连线种类：追踪链（金）> 前置已完成（绿）> 未完成（灰）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EdgeKind {
+    Tracked,
+    Done,
+    Pending,
+}
+
+pub fn edge_kind(done: bool, on_track: bool) -> EdgeKind {
+    if on_track {
+        EdgeKind::Tracked
+    } else if done {
+        EdgeKind::Done
+    } else {
+        EdgeKind::Pending
+    }
+}
+
+/// 运输带配色 `(带体, 斜纹, 箭头)`。
+pub fn edge_colors(kind: EdgeKind) -> (u32, u32, u32) {
+    match kind {
+        EdgeKind::Tracked => BELT_TRACKED,
+        EdgeKind::Done => BELT_DONE,
+        EdgeKind::Pending => BELT_PENDING,
+    }
+}
+
 pub fn compute_layout(sw: f32, sh: f32, big: bool, cat: &QuestCatalog, st: &UiState) -> Layout {
     let ts = if big { 1.22 } else { 1.0 };
     let row_h = if big { 28.0 } else { 22.0 };
 
-    // 任务屏上下铺满可用区：只留必要安全边距（不再留上下大片黑边）。
+    // 顶部安全区：避开左上 H/... 与右上 Back；标题居中放在安全区里。
+    let top_safe = (TOP_SAFE * ts).max(24.0);
     let edge = 4.0;
+    let side_safe = (70.0 * ts).min(sw * 0.24).max(8.0);
+    let title_bar = [
+        side_safe,
+        2.0,
+        (sw - side_safe * 2.0).max(80.0),
+        (top_safe - 4.0).max(14.0),
+    ];
     let panel = [
         edge,
-        edge,
+        top_safe,
         (sw - edge * 2.0).max(120.0),
-        (sh - edge * 2.0).max(80.0),
+        (sh - top_safe - edge).max(80.0),
     ];
 
     let bottom_h = if big { 26.0 } else { 22.0 };
@@ -289,7 +408,7 @@ pub fn compute_layout(sw: f32, sh: f32, big: bool, cat: &QuestCatalog, st: &UiSt
 
     let chapter_idx = st.chapter_idx.min(cat.chapters.len().saturating_sub(1));
     // 侧边栏收窄到紧凑宽度（可折叠）
-    let side_w = (content[2] * 0.26).clamp(88.0, 128.0).min(content[2] * 0.42);
+    let side_w = (content[2] * 0.26).clamp(88.0, 132.0).min(content[2] * 0.42);
     let side_full = [content[0], content[1], side_w, content[3]];
     let side = if st.side_collapsed {
         [content[0], content[1], 0.0, content[3]]
@@ -303,24 +422,27 @@ pub fn compute_layout(sw: f32, sh: f32, big: bool, cat: &QuestCatalog, st: &UiSt
         (side[3] - 2.0).max(0.0),
     ];
 
-    // 侧边栏行：章节头（只有章节名与展开/折叠标记） + 已展开章节下的紧凑任务行
+    // 侧边栏行：章节组头（展开/折叠） + 已展开组下的章节行；绝不含单个任务。
     let mut side_rows: Vec<SideRow> = Vec::new();
     if !st.side_collapsed {
         let mut ry = side_inner[1] - st.scroll_y;
-        for ci in 0..cat.chapters.len() {
-            let expanded = st.chapters_expanded.get(ci).copied().unwrap_or(true);
+        for gi in 0..cat.groups.len() {
+            let expanded = st.groups_expanded.get(gi).copied().unwrap_or(true);
             let r = [side_inner[0], ry, side_inner[2], row_h - 1.0];
-            // 全部行都保留（含视窗外的），绘制与点击时按 `side_inner` / `with_scissor` 裁剪；
-            // 这样滚动后行位置始终正确，也让滚动条能按总行数计算。
             side_rows.push(SideRow {
-                chapter: Some(ci),
-                quest: None,
+                group: Some(gi),
+                chapter: None,
                 expanded,
                 rect: r,
             });
             ry += row_h;
             if expanded {
-                for qi in chapter_quest_indices(cat, ci) {
+                let chapters: Vec<usize> = cat
+                    .group_chapters
+                    .get(gi)
+                    .cloned()
+                    .unwrap_or_default();
+                for ci in chapters {
                     let r2 = [
                         side_inner[0] + 3.0,
                         ry,
@@ -328,8 +450,8 @@ pub fn compute_layout(sw: f32, sh: f32, big: bool, cat: &QuestCatalog, st: &UiSt
                         row_h - 1.0,
                     ];
                     side_rows.push(SideRow {
-                        chapter: None,
-                        quest: Some(qi),
+                        group: None,
+                        chapter: Some(ci),
                         expanded: true,
                         rect: r2,
                     });
@@ -339,11 +461,10 @@ pub fn compute_layout(sw: f32, sh: f32, big: bool, cat: &QuestCatalog, st: &UiSt
         }
     }
     let mut total_rows = 0usize;
-    for ci in 0..cat.chapters.len() {
+    for gi in 0..cat.groups.len() {
         total_rows += 1;
-        let expanded = st.chapters_expanded.get(ci).copied().unwrap_or(true);
-        if expanded {
-            total_rows += chapter_quest_indices(cat, ci).len();
+        if st.groups_expanded.get(gi).copied().unwrap_or(true) {
+            total_rows += cat.group_chapters.get(gi).map(Vec::len).unwrap_or(0);
         }
     }
     let side_content_h = total_rows as f32 * row_h;
@@ -362,17 +483,19 @@ pub fn compute_layout(sw: f32, sh: f32, big: bool, cat: &QuestCatalog, st: &UiSt
         content[3],
     ];
 
-    // 圆形节点图（自动分层布局走缓存，屏幕位置仅由 pan/zoom 决定）
+    // 圆形节点图（自动分层布局走缓存；屏幕位置 = 主区原点 + 自动居中基准 + 用户偏移 + 世界坐标*scale）
     let zoom = st.zoom.clamp(0.5, 2.5);
     let scale = ts * zoom;
+    let base_pan = centered_pan(cat, chapter_idx, main, scale);
+    let eff = [base_pan[0] + st.pan[0], base_pan[1] + st.pan[1]];
     let (world, edges) = chapter_world_layout(cat, chapter_idx);
     let mut nodes: Vec<NodeCircle> = Vec::with_capacity(world.len());
     for w in &world {
-        let cx = main[0] + st.pan[0] + (w.wx + CELL_W * 0.5) * scale;
-        let cy = main[1] + st.pan[1] + (w.wy + NODE_R + 1.0) * scale;
+        let cx = main[0] + eff[0] + (w.wx + CELL_W * 0.5) * scale;
+        let cy = main[1] + eff[1] + (w.wy + NODE_R + 1.0) * scale;
         let cell = [
-            main[0] + st.pan[0] + w.wx * scale,
-            main[1] + st.pan[1] + w.wy * scale,
+            main[0] + eff[0] + w.wx * scale,
+            main[1] + eff[1] + w.wy * scale,
             CELL_W * scale,
             CELL_H * scale,
         ];
@@ -391,11 +514,32 @@ pub fn compute_layout(sw: f32, sh: f32, big: bool, cat: &QuestCatalog, st: &UiSt
     let zoom_in = [zoom_res[0] - zb - 2.0, zy, zb, zb];
     let zoom_out = [zoom_in[0] - zb - 2.0, zy, zb, zb];
 
+    // 主区左下角方向平移按钮（十字布局：↑ ← 居中 → ↓），触摸拖动不可靠时的兜底
+    let pb = 20.0 * ts;
+    let pg = 2.0;
+    let px0 = main[0] + 4.0;
+    let py0 = (main[1] + main[3] - (pb * 3.0 + pg * 2.0) - 4.0).max(main[1] + 2.0);
+    let pan_up = [px0 + pb + pg, py0, pb, pb];
+    let pan_left = [px0, py0 + pb + pg, pb, pb];
+    let pan_center = [px0 + pb + pg, py0 + pb + pg, pb, pb];
+    let pan_right = [px0 + (pb + pg) * 2.0, py0 + pb + pg, pb, pb];
+    let pan_down = [px0 + pb + pg, py0 + (pb + pg) * 2.0, pb, pb];
+
     // 底栏按钮：侧边栏折叠 / 详情 / HUD 折叠
     let sb_w = 54.0 * ts;
     let side_toggle = [bottom[0], bottom[1] + 1.0, sb_w, bottom[3] - 2.0];
-    let detail_btn = [side_toggle[0] + sb_w + 3.0, bottom[1] + 1.0, 40.0 * ts, bottom[3] - 2.0];
-    let hud_toggle = [bottom[0] + bottom[2] - sb_w, bottom[1] + 1.0, sb_w, bottom[3] - 2.0];
+    let detail_btn = [
+        side_toggle[0] + sb_w + 3.0,
+        bottom[1] + 1.0,
+        40.0 * ts,
+        bottom[3] - 2.0,
+    ];
+    let hud_toggle = [
+        bottom[0] + bottom[2] - sb_w,
+        bottom[1] + 1.0,
+        sb_w,
+        bottom[3] - 2.0,
+    ];
 
     // 弹窗（有选中而且被打开时）
     let popup = if let Some(qi) = st.popup_qi {
@@ -422,24 +566,33 @@ pub fn compute_layout(sw: f32, sh: f32, big: bool, cat: &QuestCatalog, st: &UiSt
         None
     };
 
+    // 回执横幅：放在顶部安全区下方，绝不遮标题/不碰原生按钮
     let bw = (sw - 136.0).clamp(140.0, 380.0).min((sw - 12.0).max(100.0));
     let bx = ((sw - bw) * 0.5).max(6.0);
-    let banner = [bx, 3.0, bw, 22.0 * ts];
+    let banner = [bx, top_safe + 2.0, bw, 22.0 * ts];
 
     Layout {
         ts,
         row_h,
+        top_safe,
+        title_bar,
         panel,
         side,
         side_inner,
         side_rows,
         side_max_scroll,
         main,
+        base_pan,
         nodes,
         edges,
         zoom_in,
         zoom_out,
         zoom_res,
+        pan_up,
+        pan_down,
+        pan_left,
+        pan_right,
+        pan_center,
         side_toggle,
         hud_toggle,
         detail_btn,
@@ -491,14 +644,29 @@ pub fn hit_test(l: &Layout, p: [f32; 2]) -> Option<HitTarget> {
     if in_rect(l.zoom_res, p) {
         return Some(HitTarget::ZoomRes);
     }
+    if in_rect(l.pan_up, p) {
+        return Some(HitTarget::PanUp);
+    }
+    if in_rect(l.pan_down, p) {
+        return Some(HitTarget::PanDown);
+    }
+    if in_rect(l.pan_left, p) {
+        return Some(HitTarget::PanLeft);
+    }
+    if in_rect(l.pan_right, p) {
+        return Some(HitTarget::PanRight);
+    }
+    if in_rect(l.pan_center, p) {
+        return Some(HitTarget::PanCenter);
+    }
     if l.side[2] > 0.0 && in_rect(l.side_inner, p) {
         for r in &l.side_rows {
             if in_rect(r.rect, p) {
-                if let Some(ci) = r.chapter {
-                    return Some(HitTarget::ChapterHdr(ci));
+                if let Some(gi) = r.group {
+                    return Some(HitTarget::GroupHdr(gi));
                 }
-                if let Some(qi) = r.quest {
-                    return Some(HitTarget::SideQuest(qi));
+                if let Some(ci) = r.chapter {
+                    return Some(HitTarget::ChapterRow(ci));
                 }
             }
         }
@@ -542,12 +710,16 @@ pub struct Banner {
 
 #[derive(Clone, Debug)]
 pub struct UiState {
+    /// 当前画布显示的章节（0..cat.chapters.len()）。
     pub chapter_idx: usize,
+    /// 当前选中的任务（详情弹窗 / 「详情」按钮的对象）。
     pub selected_qi: usize,
     pub scroll_y: f32,
     pub side_collapsed: bool,
-    pub chapters_expanded: Vec<bool>,
+    /// 每个章节组的展开状态。
+    pub groups_expanded: Vec<bool>,
     pub popup_qi: Option<usize>,
+    /// 在自动居中基准之上的用户平移偏移；`[0,0]` = 居中。
     pub pan: [f32; 2],
     pub zoom: f32,
     pub down: Option<DownCandidate>,
@@ -564,9 +736,9 @@ impl Default for UiState {
             selected_qi: 0,
             scroll_y: 0.0,
             side_collapsed: false,
-            chapters_expanded: Vec::new(),
+            groups_expanded: Vec::new(),
             popup_qi: None,
-            pan: [12.0, 12.0],
+            pan: [0.0, 0.0],
             zoom: 1.0,
             down: None,
             last_size: [555.0, 256.0],
@@ -603,8 +775,8 @@ impl UiState {
         } else if self.chapter_idx >= cat.chapters.len() {
             self.chapter_idx = cat.chapters.len() - 1;
         }
-        while self.chapters_expanded.len() < cat.chapters.len() {
-            self.chapters_expanded.push(true);
+        while self.groups_expanded.len() < cat.groups.len() {
+            self.groups_expanded.push(true);
         }
         self.scroll_y = self.scroll_y.max(0.0);
         if self.selected_qi >= cat.quests.len() && !cat.quests.is_empty() {
@@ -623,6 +795,45 @@ impl UiState {
 
     pub fn layout(&self, cat: &QuestCatalog, big: bool) -> Layout {
         compute_layout(self.last_size[0], self.last_size[1], big, cat, self)
+    }
+
+    /// 章节汇总：`(已完成数, 总数, 代表状态)`。只读服务端快照。
+    pub fn chapter_summary(&self, cat: &QuestCatalog, chapter_idx: usize) -> (usize, usize, QuestStatus) {
+        let qis = chapter_quest_indices(cat, chapter_idx);
+        let total = qis.len();
+        let mut done = 0usize;
+        let mut any_ready = false;
+        let mut any_prog = false;
+        for qi in &qis {
+            let sc = self.view_status(cat, *qi).unwrap_or(QuestStatus::Locked);
+            match sc {
+                QuestStatus::Completed => done += 1,
+                QuestStatus::ReadyToClaim => any_ready = true,
+                QuestStatus::InProgress => any_prog = true,
+                QuestStatus::Locked => {}
+            }
+        }
+        let status = if total > 0 && done == total {
+            QuestStatus::Completed
+        } else if any_ready {
+            QuestStatus::ReadyToClaim
+        } else if any_prog || done > 0 {
+            QuestStatus::InProgress
+        } else {
+            QuestStatus::Locked
+        };
+        (done, total, status)
+    }
+
+    /// 章节组汇总：`(已完成数, 总数)`。
+    pub fn group_summary(&self, cat: &QuestCatalog, group_idx: usize) -> (usize, usize) {
+        let qis = group_quest_indices(cat, group_idx);
+        let total = qis.len();
+        let done = qis
+            .iter()
+            .filter(|qi| self.view_status(cat, **qi) == Some(QuestStatus::Completed))
+            .count();
+        (done, total)
     }
 
     pub fn on_press(&mut self, cat: &QuestCatalog, big: bool, mouse: [f32; 2]) -> bool {
@@ -659,13 +870,34 @@ impl UiState {
         }
         let in_side = self.down.as_ref().map(|d| d.in_side).unwrap_or(false);
         let in_main = self.down.as_ref().map(|d| d.in_main).unwrap_or(false);
+        // 按在按钮/侧栏行上的拖动不当作画布平移（阈值内仍算点击）
+        let pan_ok = self
+            .down
+            .as_ref()
+            .map(|d| matches!(d.target, None | Some(HitTarget::Node(_))))
+            .unwrap_or(false);
         if in_side && l.side_max_scroll > 0.0 && delta[1].abs() > f32::EPSILON {
             self.scroll_y = (self.scroll_y - delta[1] * sens).clamp(0.0, l.side_max_scroll);
-        } else if in_main {
+        } else if in_main && pan_ok {
             self.pan[0] += delta[0];
             self.pan[1] += delta[1];
         }
         true
+    }
+
+    /// 以 `anchor`（屏幕坐标）为不动点缩放到 `new_zoom`。
+    pub fn zoom_to(&mut self, cat: &QuestCatalog, big: bool, anchor: [f32; 2], new_zoom: f32) {
+        let l = self.layout(cat, big);
+        let old_scale = l.ts * self.zoom.clamp(0.5, 2.5);
+        let nz = new_zoom.clamp(0.5, 2.5);
+        let new_scale = l.ts * nz;
+        let eff_old = [l.base_pan[0] + self.pan[0], l.base_pan[1] + self.pan[1]];
+        let wx = (anchor[0] - l.main[0] - eff_old[0]) / old_scale;
+        let wy = (anchor[1] - l.main[1] - eff_old[1]) / old_scale;
+        let base_new = centered_pan(cat, self.chapter_idx, l.main, new_scale);
+        self.pan[0] = (anchor[0] - l.main[0]) - wx * new_scale - base_new[0];
+        self.pan[1] = (anchor[1] - l.main[1]) - wy * new_scale - base_new[1];
+        self.zoom = nz;
     }
 
     pub fn on_scroll(
@@ -696,10 +928,23 @@ impl UiState {
                 self.scroll_y = (self.scroll_y + delta).clamp(0.0, l.side_max_scroll);
             }
         } else if in_main {
-            let factor = 1.0 + (scroll[1] as f32) * sens * 0.08;
-            self.zoom = (self.zoom * factor.clamp(0.6, 1.6)).clamp(0.5, 2.5);
+            let factor = (1.0 + (scroll[1] as f32) * sens * 0.08).clamp(0.6, 1.6);
+            let nz = self.zoom * factor;
+            self.zoom_to(cat, big, mouse, nz);
         }
         true
+    }
+
+    /// 切换当前画布章节（侧栏章节行是唯一入口）：重置平移偏移（自动居中）、关闭弹窗。
+    pub fn select_chapter(&mut self, cat: &QuestCatalog, ci: usize) {
+        if ci >= cat.chapters.len() {
+            return;
+        }
+        self.chapter_idx = ci;
+        self.pan = [0.0, 0.0];
+        self.popup_qi = None;
+        let inds = chapter_quest_indices(cat, ci);
+        self.selected_qi = inds.first().copied().unwrap_or(self.selected_qi);
     }
 
     pub fn on_release(
@@ -722,6 +967,7 @@ impl UiState {
         let Some(target) = hit else {
             return (true, None);
         };
+        let step = PAN_STEP * l.ts;
         match target {
             HitTarget::SideToggle => {
                 self.side_collapsed = !self.side_collapsed;
@@ -738,50 +984,56 @@ impl UiState {
                 (true, None)
             }
             HitTarget::ZoomIn => {
-                self.zoom = (self.zoom * 1.2).clamp(0.5, 2.5);
+                let anchor = [l.main[0] + l.main[2] * 0.5, l.main[1] + l.main[3] * 0.5];
+                self.zoom_to(cat, big, anchor, self.zoom * 1.2);
                 (true, None)
             }
             HitTarget::ZoomOut => {
-                self.zoom = (self.zoom / 1.2).clamp(0.5, 2.5);
+                let anchor = [l.main[0] + l.main[2] * 0.5, l.main[1] + l.main[3] * 0.5];
+                self.zoom_to(cat, big, anchor, self.zoom / 1.2);
                 (true, None)
             }
             HitTarget::ZoomRes => {
                 self.zoom = 1.0;
-                self.pan = [12.0, 12.0];
+                self.pan = [0.0, 0.0];
                 (true, None)
             }
-            HitTarget::ChapterHdr(ci) => {
-                while self.chapters_expanded.len() <= ci {
-                    self.chapters_expanded.push(true);
+            HitTarget::PanUp => {
+                self.pan[1] += step;
+                (true, None)
+            }
+            HitTarget::PanDown => {
+                self.pan[1] -= step;
+                (true, None)
+            }
+            HitTarget::PanLeft => {
+                self.pan[0] += step;
+                (true, None)
+            }
+            HitTarget::PanRight => {
+                self.pan[0] -= step;
+                (true, None)
+            }
+            HitTarget::PanCenter => {
+                self.pan = [0.0, 0.0];
+                (true, None)
+            }
+            HitTarget::GroupHdr(gi) => {
+                while self.groups_expanded.len() <= gi {
+                    self.groups_expanded.push(true);
                 }
-                let was = self.chapters_expanded[ci];
-                self.chapters_expanded[ci] = !was;
-                self.chapter_idx = ci;
-                self.scroll_y = 0.0;
-                let inds = chapter_quest_indices(cat, ci);
-                self.selected_qi = inds.first().copied().unwrap_or(self.selected_qi);
-                self.popup_qi = None;
-                let name = cat.chapters.get(ci).cloned().unwrap_or_default();
-                let word = if was { "已折叠章节" } else { "已展开章节" };
+                let was = self.groups_expanded[gi];
+                self.groups_expanded[gi] = !was;
+                let name = cat.groups.get(gi).cloned().unwrap_or_default();
+                let word = if was { "已折叠章节组" } else { "已展开章节组" };
                 self.push_banner(format!("{word}：{name}"), true, now);
                 (true, None)
             }
-            HitTarget::SideQuest(qi) => {
-                // 侧边栏任务行：只选中 / 高亮 / 把画布定位到该节点，绝不打开详情弹窗。
-                self.selected_qi = qi;
-                self.popup_qi = None;
-                if let Some(q) = cat.quests.get(qi) {
-                    if let Some(ci) = cat.chapters.iter().position(|c| c == &q.chapter) {
-                        self.chapter_idx = ci;
-                    }
-                }
-                let l2 = self.layout(cat, big);
-                if let Some(n) = l2.nodes.iter().find(|n| n.qi == qi) {
-                    let dx = l2.main[0] + l2.main[2] * 0.5 - n.center[0];
-                    let dy = l2.main[1] + l2.main[3] * 0.5 - n.center[1];
-                    self.pan[0] += dx;
-                    self.pan[1] += dy;
-                }
+            HitTarget::ChapterRow(ci) => {
+                // 章节行是切换画布的唯一入口：只切画布，绝不弹详情弹窗。
+                let name = cat.chapters.get(ci).cloned().unwrap_or_default();
+                self.select_chapter(cat, ci);
+                self.push_banner(format!("已切换到章节：{name}"), true, now);
                 (true, None)
             }
             HitTarget::Node(qi) => {
@@ -848,7 +1100,7 @@ pub fn ui_state() -> &'static Mutex<UiState> {
 
 /// 回执文案分类：只有明确的成功回执才算成功（绿），其余（含服务端拒绝/错误）都是失败（红）。
 pub fn banner_success(text: &str) -> bool {
-    const OK_WORDS: [&str; 8] = [
+    const OK_WORDS: [&str; 9] = [
         "已领取",
         "正在追踪",
         "已取消追踪",
@@ -856,6 +1108,7 @@ pub fn banner_success(text: &str) -> bool {
         "已到账",
         "已展开章节",
         "已折叠章节",
+        "已切换到章节",
         "总进度",
     ];
     OK_WORDS.iter().any(|w| text.contains(w))
@@ -981,6 +1234,22 @@ fn node_fill(s: QuestStatus) -> u32 {
         QuestStatus::InProgress => 0xFF1B2536,
         QuestStatus::ReadyToClaim => 0xFF2E2A18,
         QuestStatus::Completed => 0xFF162E1F,
+    }
+}
+
+/// 节点中心图标策略：**任何状态都画物品图标**（未解锁也不替换成大锁），只在右下角叠小徽章。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadgeKind {
+    Lock,
+    Check,
+    None,
+}
+
+pub fn node_icon_plan(status: QuestStatus) -> (bool, BadgeKind) {
+    match status {
+        QuestStatus::Locked => (true, BadgeKind::Lock),
+        QuestStatus::Completed => (true, BadgeKind::Check),
+        _ => (true, BadgeKind::None),
     }
 }
 
@@ -1126,7 +1395,108 @@ pub fn arrow_head(d: &mut dyn DrawContext, tip: [f32; 2], dir: [f32; 2], size: f
     );
 }
 
-/// 锁图标（用于未解锁状态：侧栏小图标与节点中心覆盖）。
+/// 运输带一段：粗带 + 两侧深色边 + 45° 斜纹分段。返回本段斜纹数量（测试用）。
+pub fn belt_segment(
+    d: &mut dyn DrawContext,
+    a: [f32; 2],
+    b: [f32; 2],
+    width: f32,
+    colors: (u32, u32, u32),
+    phase: f32,
+) -> usize {
+    let (band, stripe, edge) = colors;
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let len = dx.hypot(dy);
+    if len <= 0.5 {
+        return 0;
+    }
+    let ux = dx / len;
+    let uy = dy / len;
+    let px = -uy;
+    let py = ux;
+    let hw = width * 0.5;
+    // 带体
+    stroke_line(d, a, b, width, band);
+    // 两侧深色边（传送带挡边）
+    let ew = (width * 0.16).clamp(1.0, 2.6);
+    stroke_line(
+        d,
+        [a[0] + px * hw, a[1] + py * hw],
+        [b[0] + px * hw, b[1] + py * hw],
+        ew,
+        edge,
+    );
+    stroke_line(
+        d,
+        [a[0] - px * hw, a[1] - py * hw],
+        [b[0] - px * hw, b[1] - py * hw],
+        ew,
+        edge,
+    );
+    // 斜纹分段（45° 小段，沿带体等距排列）
+    let step = (width * 0.95).clamp(4.5, 11.0);
+    let slant = width * 0.55;
+    let sw = (width * 0.20).clamp(1.2, 2.8);
+    let mut t = phase.rem_euclid(step);
+    let mut n = 0usize;
+    while t < len - 0.5 {
+        let cx = a[0] + ux * t;
+        let cy = a[1] + uy * t;
+        let p0 = [cx + px * hw * 0.86, cy + py * hw * 0.86];
+        let p1 = [
+            cx + ux * slant - px * hw * 0.86,
+            cy + uy * slant - py * hw * 0.86,
+        ];
+        stroke_line(d, p0, p1, sw, stripe);
+        n += 1;
+        t += step;
+    }
+    n
+}
+
+/// 正交折线路径（源圆右缘 -> 横向 -> 纵向 -> 目标圆左缘，末端留箭头位置）。
+pub fn belt_route(a: [f32; 2], b: [f32; 2], arrow: f32) -> Vec<([f32; 2], [f32; 2])> {
+    let start = [a[0], a[1]];
+    let end = [b[0] - arrow, b[1]];
+    let mut segs = Vec::new();
+    if (end[0] - start[0]).abs() < 1.0 || (end[1] - start[1]).abs() < 1.0 {
+        segs.push((start, end));
+    } else {
+        let midx = if end[0] >= start[0] {
+            (start[0] + end[0]) * 0.5
+        } else {
+            start[0] + 14.0
+        };
+        segs.push((start, [midx, start[1]]));
+        segs.push(([midx, start[1]], [midx, end[1]]));
+        segs.push(([midx, end[1]], end));
+    }
+    segs
+}
+
+/// 画一条完整的运输带连线（多段 + 箭头），返回斜纹总数。
+pub fn draw_belt_edge(
+    d: &mut dyn DrawContext,
+    a: [f32; 2],
+    b: [f32; 2],
+    width: f32,
+    arrow_sz: f32,
+    colors: (u32, u32, u32),
+) -> usize {
+    let mut stripes = 0usize;
+    let mut phase = 0.0f32;
+    for (p0, p1) in belt_route(a, b, arrow_sz) {
+        let n = belt_segment(d, p0, p1, width, colors, phase);
+        stripes += n;
+        phase += 3.0;
+    }
+    let tip = [b[0] - 0.5, b[1]];
+    arrow_head(d, tip, [1.0, 0.0], arrow_sz, colors.2);
+    stripes
+}
+
+/// 锁图标（未解锁徽章 / 侧栏小图标）。
 pub fn draw_lock_icon(d: &mut dyn DrawContext, center: [f32; 2], size: f32, col: u32) {
     let s = size.max(6.0);
     let w = s * 0.72;
@@ -1147,7 +1517,7 @@ pub fn draw_lock_icon(d: &mut dyn DrawContext, center: [f32; 2], size: f32, col:
     );
 }
 
-/// 勾图标（用于已完成状态：两个旋转 quad 合成对勾）。
+/// 勾图标（已完成徽章：两个旋转 quad 合成对勾）。
 pub fn draw_check_icon(d: &mut dyn DrawContext, center: [f32; 2], size: f32, col: u32) {
     let s = size.max(6.0);
     let w = s * 0.18;
@@ -1162,6 +1532,39 @@ pub fn draw_check_icon(d: &mut dyn DrawContext, center: [f32; 2], size: f32, col
 fn quest_icon(q: &Quest) -> Option<String> {
     let ic = quest_icon_id(q);
     if ic.is_empty() { None } else { Some(ic) }
+}
+
+/// 节点右下角徽章（小圆 + 图标）。`BadgeKind::None` 不画。
+fn draw_node_badge(d: &mut dyn DrawContext, center: [f32; 2], r: f32, badge: BadgeKind, ts: f32) {
+    match badge {
+        BadgeKind::None => {}
+        BadgeKind::Check => {
+            fill_circle(d, center[0], center[1], r, 0xFF0F2417);
+            stroke_circle(
+                d,
+                center[0],
+                center[1],
+                r,
+                (r - 1.2 * ts).max(1.0),
+                COL_RING_DONE,
+                12,
+            );
+            draw_check_icon(d, center, r * 1.5, COL_RING_DONE);
+        }
+        BadgeKind::Lock => {
+            fill_circle(d, center[0], center[1], r, 0xFF12161E);
+            stroke_circle(
+                d,
+                center[0],
+                center[1],
+                r,
+                (r - 1.2 * ts).max(1.0),
+                COL_RING_LOCKED,
+                12,
+            );
+            draw_lock_icon(d, center, r * 1.55, COL_MUTED);
+        }
+    }
 }
 
 pub fn draw_screen(
@@ -1189,15 +1592,29 @@ pub fn draw_screen(
     let side_collapsed = st_ui.side_collapsed;
     let popup_open = st_ui.popup_qi.is_some();
     let scroll_y = st_ui.scroll_y;
+    let chapter_sums: Vec<(usize, usize, QuestStatus)> = (0..cat.chapters.len())
+        .map(|ci| st_ui.chapter_summary(cat, ci))
+        .collect();
+    let group_sums: Vec<(usize, usize)> = (0..cat.groups.len())
+        .map(|gi| st_ui.group_summary(cat, gi))
+        .collect();
     let banner_clone = st_ui
         .banner_tick(crate::CLIENT_TICK.load(std::sync::atomic::Ordering::Relaxed))
         .cloned();
     drop(st_ui);
 
     d.fill([0.0, 0.0, sw, sh], COL_BACKDROP);
+
+    // ---- 顶部安全区：居中「章节组 · 章节」标题（避开左上 H/... 与右上 Back）----
+    if l.top_safe > 0.0 {
+        draw_panel(d, l.title_bar, COL_PANEL, COL_PANEL_EDGE);
+        let title_txt = chapter_title(cat, cur_chapter);
+        draw_centered_text(d, l.title_bar, &title_txt, l.ts * 0.92, COL_ACCENT);
+    }
+
     draw_panel(d, l.panel, COL_PANEL, COL_PANEL_EDGE);
 
-    // ---- 侧边栏（章节树 + 紧凑任务行：图标 / 名称 / 进度）----
+    // ---- 侧边栏（只有章节组 + 章节；绝不列单个任务）----
     if !side_collapsed {
         draw_panel(d, l.side, COL_TRACK, COL_PANEL_EDGE);
         let si = l.side_inner;
@@ -1207,85 +1624,93 @@ pub fn draw_screen(
                 if !intersects_vert(si[1], si[3], row.rect[1], row.rect[3]) {
                     continue;
                 }
-                if let Some(ci) = row.chapter {
-                    let active = ci == cur_chapter;
-                    let fill = if active { COL_ROW_SEL } else { COL_CHAPTER };
-                    ld.fill(row.rect, fill);
-                    // 章节头只显示章节名 + 展开/折叠标记
+                if let Some(gi) = row.group {
+                    ld.fill(row.rect, COL_GROUP);
                     let mark = if row.expanded { "▾ " } else { "▸ " };
-                    let name = cat.chapters.get(ci).map(String::as_str).unwrap_or("章节");
-                    let txt = fit_scaled(ld, &format!("{mark}{name}"), row.rect[2] - 6.0, l.ts * 0.88);
+                    let name = cat.groups.get(gi).map(String::as_str).unwrap_or("章节组");
+                    let (done, total) = group_sums.get(gi).copied().unwrap_or((0, 0));
+                    let prog = format!("{done}/{total}");
+                    let pts = l.ts * 0.78;
+                    let pw = ld.text_width(&prog) * pts;
+                    let txt = fit_scaled(
+                        ld,
+                        &format!("{mark}{name}"),
+                        row.rect[2] - pw - 8.0,
+                        l.ts * 0.86,
+                    );
                     ld.text_scaled(
                         &txt,
                         [
-                            row.rect[0] + 4.0,
-                            row.rect[1] + (row.rect[3] - 9.0 * l.ts * 0.88) * 0.5,
+                            row.rect[0] + 3.0,
+                            row.rect[1] + (row.rect[3] - 9.0 * l.ts * 0.86) * 0.5,
                         ],
-                        l.ts * 0.88,
-                        if active { COL_ACCENT } else { COL_TEXT },
+                        l.ts * 0.86,
+                        COL_ACCENT,
                         false,
                     );
-                } else if let Some(qi) = row.quest {
-                    if let Some(q) = cat.quests.get(qi) {
-                        let (sc, cur) = server_view_of(st, &q.id);
-                        let status = status_from_code(sc);
-                        let sel = qi == selected_qi;
-                        ld.fill(row.rect, if sel { COL_ROW_SEL } else { COL_ROW });
-                        if sel {
-                            ld.fill([row.rect[0], row.rect[1], 2.0, row.rect[3]], COL_ACCENT);
-                        }
-                        let icon_sz = 12.0 * l.ts;
-                        let ix = row.rect[0] + 4.0;
-                        let iy = row.rect[1] + (row.rect[3] - icon_sz) * 0.5;
-                        if status == QuestStatus::Locked {
-                            draw_lock_icon(ld, [ix + icon_sz * 0.5, iy + icon_sz * 0.5], icon_sz, COL_DIM);
-                        } else {
-                            let drew = quest_icon(q)
-                                .map(|iid| draw_item_icon(host, ld, &iid, [ix, iy], icon_sz))
-                                .unwrap_or(false);
-                            if !drew {
-                                draw_placeholder(
-                                    ld,
-                                    [ix, iy, icon_sz, icon_sz],
-                                    0xFF33405A,
-                                    ring_color(status),
-                                );
-                            }
-                        }
-                        let prog_ts = l.ts * 0.78;
-                        let prog = progress_label(status, cur, q.objective.count);
-                        let pw = ld.text_width(&prog) * prog_ts;
-                        let tx = ix + icon_sz + 3.0;
-                        let title_w = (row.rect[0] + row.rect[2] - pw - tx - 4.0).max(14.0);
-                        let title = fit_scaled(ld, &q.title, title_w, l.ts * 0.84);
-                        let title_col = if status == QuestStatus::Locked {
-                            COL_DIM
-                        } else if status == QuestStatus::Completed {
-                            0xFF9FD8AC
-                        } else {
-                            COL_TEXT
-                        };
-                        ld.text_scaled(
-                            &title,
-                            [
-                                tx,
-                                row.rect[1] + (row.rect[3] - 9.0 * l.ts * 0.84) * 0.5,
-                            ],
-                            l.ts * 0.84,
-                            title_col,
-                            false,
-                        );
-                        ld.text_scaled(
-                            &prog,
-                            [
-                                row.rect[0] + row.rect[2] - pw - 3.0,
-                                row.rect[1] + (row.rect[3] - 9.0 * prog_ts) * 0.5,
-                            ],
-                            prog_ts,
-                            status_color(status),
-                            false,
+                    ld.text_scaled(
+                        &prog,
+                        [
+                            row.rect[0] + row.rect[2] - pw - 3.0,
+                            row.rect[1] + (row.rect[3] - 9.0 * pts) * 0.5,
+                        ],
+                        pts,
+                        COL_MUTED,
+                        false,
+                    );
+                } else if let Some(ci) = row.chapter {
+                    let active = ci == cur_chapter;
+                    let (done, total, cstatus) =
+                        chapter_sums.get(ci).copied().unwrap_or((0, 0, QuestStatus::Locked));
+                    ld.fill(row.rect, if active { COL_ROW_SEL } else { COL_CHAPTER });
+                    if active {
+                        ld.fill([row.rect[0], row.rect[1], 2.0, row.rect[3]], COL_ACCENT);
+                    }
+                    // 章节图标（取章节内第一个任务的图标；失败用状态色方块）
+                    let icon_sz = 12.0 * l.ts;
+                    let ix = row.rect[0] + 4.0;
+                    let iy = row.rect[1] + (row.rect[3] - icon_sz) * 0.5;
+                    let first_qi = chapter_quest_indices(cat, ci).first().copied();
+                    let drew = first_qi
+                        .and_then(|qi| cat.quests.get(qi))
+                        .and_then(quest_icon)
+                        .map(|iid| draw_item_icon(host, ld, &iid, [ix, iy], icon_sz))
+                        .unwrap_or(false);
+                    if !drew {
+                        draw_placeholder(
+                            ld,
+                            [ix, iy, icon_sz, icon_sz],
+                            0xFF33405A,
+                            ring_color(cstatus),
                         );
                     }
+                    let pts = l.ts * 0.78;
+                    let prog = format!("{done}/{total}");
+                    let pw = ld.text_width(&prog) * pts;
+                    let tx = ix + icon_sz + 3.0;
+                    let name_w = (row.rect[0] + row.rect[2] - pw - tx - 4.0).max(14.0);
+                    let name = cat.chapters.get(ci).map(String::as_str).unwrap_or("章节");
+                    let title = fit_scaled(ld, name, name_w, l.ts * 0.86);
+                    ld.text_scaled(
+                        &title,
+                        [
+                            tx,
+                            row.rect[1] + (row.rect[3] - 9.0 * l.ts * 0.86) * 0.5,
+                        ],
+                        l.ts * 0.86,
+                        if active { COL_ACCENT } else { status_color(cstatus) },
+                        false,
+                    );
+                    ld.text_scaled(
+                        &prog,
+                        [
+                            row.rect[0] + row.rect[2] - pw - 3.0,
+                            row.rect[1] + (row.rect[3] - 9.0 * pts) * 0.5,
+                        ],
+                        pts,
+                        status_color(cstatus),
+                        false,
+                    );
                 }
             }
         });
@@ -1307,11 +1732,18 @@ pub fn draw_screen(
         }
     }
 
-    // ---- 主区圆形节点图（只画可见节点；依赖路线带箭头，追踪路径高亮）----
+    // ---- 主区：运输带依赖线 + 圆形节点（只画视窗内节点）----
     draw_panel(d, l.main, COL_TRACK, COL_PANEL_EDGE);
     let mi = l.main;
     let nodes_c = l.nodes.clone();
     let edges_c = l.edges.clone();
+    let scale = l.ts * 1.0_f32.max(0.0); // 仅用于宽度参考
+    let _ = scale;
+    let zoom_now = {
+        let g = ui_state().lock();
+        g.map(|s| s.zoom.clamp(0.5, 2.5)).unwrap_or(1.0)
+    };
+    let node_scale = l.ts * zoom_now;
     let tracked_edges = tracked_chain(cat, st.and_then(|s| s.tracked_id.as_deref()));
     let tracked_qi = st
         .and_then(|s| s.tracked_id.as_deref())
@@ -1324,6 +1756,9 @@ pub fn draw_screen(
             mi[2] + cull_pad * 2.0,
             mi[3] + cull_pad * 2.0,
         ];
+        // 运输带连线：粗带 + 斜纹 + 箭头；完成绿、追踪金、未完成灰
+        let belt_w = (7.0 * node_scale).clamp(4.0, 13.0);
+        let arrow_sz = (6.5 * node_scale).clamp(4.0, 12.0);
         for (from_qi, to_qi) in &edges_c {
             let Some(a) = nodes_c.iter().find(|n| n.qi == *from_qi) else { continue };
             let Some(b) = nodes_c.iter().find(|n| n.qi == *to_qi) else { continue };
@@ -1339,35 +1774,11 @@ pub fn draw_screen(
                 cat.quests[*from_qi].id.clone(),
                 cat.quests[*to_qi].id.clone(),
             ));
-            let col = if on_path {
-                COL_ACCENT
-            } else if done {
-                COL_EDGE_DONE
-            } else {
-                COL_EDGE
-            };
-            let lw = if on_path { 2.4 * l.ts } else { 1.6 * l.ts };
-            // 正交路线：源圆右缘 -> 横向 -> 纵向 -> 目标圆左缘，末端箭头
+            let kind = edge_kind(done, on_path);
+            let colors = edge_colors(kind);
             let start = [a.center[0] + a.radius, a.center[1]];
             let end = [b.center[0] - b.radius, b.center[1]];
-            let arrow_sz = 5.0 * l.ts;
-            let tip = [end[0] - 1.0, end[1]];
-            let tail = [tip[0] - arrow_sz, tip[1]];
-            if (tail[0] - start[0]).abs() < 1.0 {
-                // 同一竖线：直接水平线
-                stroke_line(md, start, tail, lw, col);
-            } else {
-                let midx = if end[0] >= start[0] {
-                    (start[0] + tail[0]) * 0.5
-                } else {
-                    // 回绕（跨层回退很少见）：绕行到右侧
-                    start[0] + 12.0 * l.ts
-                };
-                stroke_line(md, start, [midx, start[1]], lw, col);
-                stroke_line(md, [midx, start[1]], [midx, end[1]], lw, col);
-                stroke_line(md, [midx, end[1]], tail, lw, col);
-            }
-            arrow_head(md, tip, [1.0, 0.0], arrow_sz, col);
+            draw_belt_edge(md, start, end, belt_w, arrow_sz, colors);
         }
 
         for n in &nodes_c {
@@ -1415,48 +1826,42 @@ pub fn draw_screen(
                 );
             }
 
-            // 中心图标：未解锁叠锁（灰），已完成叠勾（绿），其余画物品图标，失败才占位方块
+            // 中心图标：任何状态都画物品图标（未解锁不替换成大锁），只在右下角叠小徽章
+            let (show_icon, badge) = node_icon_plan(status);
             let icon_sz = n.radius * 1.12;
             let iat = [n.center[0] - icon_sz * 0.5, n.center[1] - icon_sz * 0.5];
-            match status {
-                QuestStatus::Locked => {
-                    draw_lock_icon(md, n.center, n.radius * 0.95, COL_DIM);
-                }
-                QuestStatus::Completed => {
-                    let drew = quest_icon(q)
-                        .map(|iid| draw_item_icon(host, md, &iid, iat, icon_sz))
-                        .unwrap_or(false);
-                    if !drew {
-                        draw_placeholder(md, [iat[0], iat[1], icon_sz, icon_sz], 0xFF33405A, rcol);
-                    }
-                    // 右下角绿色勾徽章
-                    let br = n.radius * 0.36;
-                    let bc = [
-                        n.center[0] + n.radius * 0.62,
-                        n.center[1] + n.radius * 0.62,
-                    ];
-                    fill_circle(md, bc[0], bc[1], br, 0xFF0F2417);
-                    stroke_circle(md, bc[0], bc[1], br, (br - 1.2 * l.ts).max(1.0), rcol, 12);
-                    draw_check_icon(md, bc, br * 1.5, rcol);
-                }
-                _ => {
-                    let drew = quest_icon(q)
-                        .map(|iid| draw_item_icon(host, md, &iid, iat, icon_sz))
-                        .unwrap_or(false);
-                    if !drew {
-                        draw_placeholder(md, [iat[0], iat[1], icon_sz, icon_sz], 0xFF33405A, rcol);
-                        let mark = if status == QuestStatus::ReadyToClaim { "!" } else { "·" };
-                        let mw = md.text_width(mark) * l.ts;
-                        md.text_scaled(
-                            mark,
-                            [n.center[0] - mw * 0.5, n.center[1] - 4.5 * l.ts],
-                            l.ts,
-                            rcol,
-                            false,
-                        );
-                    }
+            let drew = if show_icon {
+                quest_icon(q)
+                    .map(|iid| draw_item_icon(host, md, &iid, iat, icon_sz))
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            if !drew {
+                draw_placeholder(
+                    md,
+                    [iat[0], iat[1], icon_sz, icon_sz],
+                    if status == QuestStatus::Locked { 0xFF232A38 } else { 0xFF33405A },
+                    rcol,
+                );
+                if status == QuestStatus::ReadyToClaim {
+                    let mw = md.text_width("!") * l.ts;
+                    md.text_scaled(
+                        "!",
+                        [n.center[0] - mw * 0.5, n.center[1] - 4.5 * l.ts],
+                        l.ts,
+                        rcol,
+                        false,
+                    );
                 }
             }
+            // 右下角小徽章（锁 / 勾）
+            let br = (n.radius * 0.38).max(5.0);
+            let bc = [
+                n.center[0] + n.radius * 0.64,
+                n.center[1] + n.radius * 0.64,
+            ];
+            draw_node_badge(md, bc, br, badge, l.ts);
 
             // 下方两行：标题 + 进度（百分比 / 分数）
             let label_w = n.cell[2] - 4.0;
@@ -1484,11 +1889,18 @@ pub fn draw_screen(
         }
     });
 
-    // 缩放按钮（主区右下角）
+    // 方向平移按钮（画布左下角兜底：触摸拖动不可靠时用）
     let draws_btn = |d: &mut dyn DrawContext, r: [f32; 4], label: &str, hot: bool| {
         draw_panel(d, r, if hot { COL_BTN_GOLD } else { COL_BTN }, COL_PANEL_EDGE);
         draw_centered_text(d, r, label, l.ts * 0.9, COL_TEXT);
     };
+    draws_btn(d, l.pan_up, "↑", mouse_in(mouse, l.pan_up));
+    draws_btn(d, l.pan_down, "↓", mouse_in(mouse, l.pan_down));
+    draws_btn(d, l.pan_left, "←", mouse_in(mouse, l.pan_left));
+    draws_btn(d, l.pan_right, "→", mouse_in(mouse, l.pan_right));
+    draws_btn(d, l.pan_center, "◎", mouse_in(mouse, l.pan_center));
+
+    // 缩放按钮（主区右下角）
     draws_btn(d, l.zoom_out, "−", mouse_in(mouse, l.zoom_out));
     draws_btn(d, l.zoom_res, "1:1", mouse_in(mouse, l.zoom_res));
     draws_btn(d, l.zoom_in, "+", mouse_in(mouse, l.zoom_in));
@@ -1526,7 +1938,7 @@ pub fn draw_screen(
         false,
     );
 
-    // ---- 详情弹窗（图五式：左右分栏 + 描述换行 + 领取 / 置顶追踪 / 返回）----
+    // ---- 详情弹窗（左右分栏 + 描述换行 + 领取 / 置顶追踪 / 返回）----
     if popup_open {
         d.fill(mi, 0xB0000000);
         if let Some(pop) = &l.popup {
@@ -1564,10 +1976,8 @@ pub fn draw_screen(
                 let obj_icon_sz = 16.0 * l.ts;
                 let oy = obj_box[1] + 17.0 * l.ts;
                 let mut obj_drew = false;
-                if status != QuestStatus::Locked {
-                    if let Some(item_id) = quest_icon(q) {
-                        obj_drew = draw_item_icon(host, d, &item_id, [obj_box[0] + 4.0, oy], obj_icon_sz);
-                    }
+                if let Some(item_id) = quest_icon(q) {
+                    obj_drew = draw_item_icon(host, d, &item_id, [obj_box[0] + 4.0, oy], obj_icon_sz);
                 }
                 if !obj_drew {
                     draw_placeholder(
@@ -1689,7 +2099,7 @@ pub fn draw_screen(
         }
     }
 
-    // ---- 顶部 2.5 秒回执横幅（成功绿 / 失败红字）----
+    // ---- 顶部回执横幅（2.5 秒；成功绿 / 失败红字）----
     if let Some(b) = banner_clone {
         let border = if b.success { 0xFF6EDB8A } else { 0xFFFF7B72 };
         let bg = if b.success { 0xF0123320 } else { 0xF0381818 };
@@ -1721,124 +2131,160 @@ mod tests {
     }
 
     #[test]
-    fn panel_fills_screen_with_only_small_safe_margins() {
+    fn panel_below_top_safe_area_and_title_centered() {
         let cat = catalog();
         for big in [false, true] {
             let st = fresh_state(cat);
             let l = st.layout(cat, big);
-            assert!(l.row_h >= 20.0, "侧栏行高须 >=20px");
-            // 上下铺满：只留 <= 8px 的必要安全边距，不再有大片黑边
-            assert!(l.panel[1] <= 8.0, "顶部不得留大片黑边");
+            // 顶部安全区：面板、侧栏、画布都从安全区下方开始，避开 H/... 与 Back
+            assert!(l.top_safe >= 24.0, "顶部安全区高度应 >= 24px，实际 {}", l.top_safe);
+            assert!(l.panel[1] >= l.top_safe, "面板不得侵入顶部安全区");
+            assert!(l.side[1] >= l.top_safe, "侧栏不得侵入顶部安全区");
+            assert!(l.main[1] >= l.top_safe, "画布不得侵入顶部安全区");
+            // 标题栏在安全区内且水平居中
+            assert!(l.title_bar[1] >= 0.0 && l.title_bar[1] + l.title_bar[3] <= l.top_safe + 0.01);
+            let tc = l.title_bar[0] + l.title_bar[2] * 0.5;
+            assert!((tc - 555.0 * 0.5).abs() <= 1.0, "标题应水平居中，实际 {tc}");
+            // 标题避开左右角：左右安全内边距 >= 40px
+            assert!(l.title_bar[0] >= 40.0, "标题栏左侧须给 H/... 留位");
+            assert!(555.0 - (l.title_bar[0] + l.title_bar[2]) >= 40.0, "标题栏右侧须给 Back 留位");
+            // 回执横幅在安全区下方，不遮标题
+            assert!(l.banner[1] >= l.top_safe, "横幅不得遮标题");
+            // 面板铺满到屏幕底部
             assert!(l.panel[1] + l.panel[3] >= 256.0 - 8.0, "底部不得留大片黑边");
-            assert!(l.panel[2] >= 555.0 - 16.0, "左右铺满");
-            // 主画布尽量大：占内容区绝大部分
+            // 主画布尽量大
             assert!(l.main[2] > l.panel[2] * 0.65, "主画布应尽量大");
-            assert!(l.main[3] > l.panel[3] * 0.78, "主画布高度应尽量大");
-            // 侧栏收窄到紧凑宽度
-            assert!(!st.side_collapsed);
-            assert!(l.side[2] <= 132.0, "侧栏须为紧凑宽度");
-            assert!(l.side[2] >= 84.0, "侧栏不得窄到无法点击");
+            assert!(l.main[3] > l.panel[3] * 0.70, "主画布高度应尽量大");
             // 底栏紧凑
             assert!(l.bottom[3] <= 30.0, "底栏应紧凑");
         }
+        // 标题文案为「组 · 章节」
+        let t0 = chapter_title(cat, 0);
+        assert!(t0.contains(cat.chapters[0].as_str()), "标题应含章节名：{t0}");
+        assert!(t0.contains(cat.chapter_group[0].as_str()), "标题应含组名：{t0}");
     }
 
     #[test]
-    fn chapter_tree_and_collapsed_side_behave() {
+    fn sidebar_lists_only_groups_and_chapters() {
         let cat = catalog();
-        let mut st = fresh_state(&cat);
-        let total = cat.quests.len();
-        let ch0 = chapter_quest_indices(&cat, 0);
-        assert!(ch0.len() >= 5 && ch0.len() <= 8, "第一章应有 5~8 个任务");
-
-        // 默认所有章展开：3 个章节头 + 全部任务行
+        let st = fresh_state(&cat);
         let l0 = st.layout(&cat, false);
-        assert_eq!(l0.side_rows.len(), cat.chapters.len() + total);
-        // 折叠第一章：少掉该章任务行
-        let hdr0 = center(l0.side_rows[0].rect);
-        st.on_press(&cat, false, hdr0);
-        let (_c, eff) = st.on_release(&cat, false, hdr0, 100);
-        assert!(eff.is_none());
-        assert_eq!(st.chapters_expanded[0], false);
-        assert_eq!(
-            st.layout(&cat, false).side_rows.len(),
-            cat.chapters.len() + total - ch0.len()
-        );
-        // 展开回来
-        st.on_press(&cat, false, hdr0);
-        st.on_release(&cat, false, hdr0, 110);
-        assert_eq!(st.chapters_expanded[0], true);
-
-        // 章节头只切换展开/切换当前章，不打开弹窗
-        assert!(st.popup_qi.is_none(), "章节头点击不得弹详情");
-
-        // 侧栏折叠：主区宽度增大
-        let main_w_before = st.layout(&cat, false).main[2];
-        let tog = center(st.layout(&cat, false).side_toggle);
-        st.on_press(&cat, false, tog);
-        st.on_release(&cat, false, tog, 120);
-        assert!(st.side_collapsed);
-        let main_w_after = st.layout(&cat, false).main[2];
-        assert!(main_w_after > main_w_before + 60.0, "折叠后主画布最大化");
-        // 折叠后侧栏宽度为 0 且没有行
-        let lc = st.layout(&cat, false);
-        assert_eq!(lc.side[2], 0.0);
-        assert!(lc.side_rows.is_empty());
+        // 行数 = 组数 + 展开组下的章节数；绝无任务行
+        assert_eq!(l0.side_rows.len(), cat.groups.len() + cat.chapters.len());
+        for r in &l0.side_rows {
+            assert!(r.group.is_some() || r.chapter.is_some(), "侧栏行只能是组或章节");
+        }
+        // 每个组头都能找到，每个章节行都能找到
+        let groups: Vec<usize> = l0.side_rows.iter().filter_map(|r| r.group).collect();
+        let chaps: Vec<usize> = l0.side_rows.iter().filter_map(|r| r.chapter).collect();
+        assert_eq!(groups, (0..cat.groups.len()).collect::<Vec<_>>());
+        assert_eq!(chaps, (0..cat.chapters.len()).collect::<Vec<_>>());
+        // 侧栏收窄到紧凑宽度
+        assert!(l0.side[2] <= 136.0 && l0.side[2] >= 84.0, "侧栏须为紧凑宽度");
     }
 
     #[test]
-    fn sidebar_click_only_selects_and_pans_never_opens_popup() {
+    fn group_header_toggles_collapse_without_changing_chapter_or_popup() {
         let cat = catalog();
         let mut st = fresh_state(&cat);
-        let l = st.layout(&cat, false);
-        // 找一个当前可见的任务行（不是章节头）
-        let row = l
+        let l0 = st.layout(&cat, false);
+        let gh = l0
             .side_rows
             .iter()
-            .find(|r| r.quest.is_some() && r.rect[1] + r.rect[3] > l.side_inner[1])
+            .find(|r| r.group == Some(0))
             .cloned()
-            .expect("应有任务行");
-        let qi = row.quest.unwrap();
+            .expect("应有组头");
+        let p = center(gh.rect);
+        st.on_press(&cat, false, p);
+        let (_c, eff) = st.on_release(&cat, false, p, 100);
+        assert!(eff.is_none());
+        assert_eq!(st.groups_expanded[0], false, "组头应折叠该组");
+        assert!(st.popup_qi.is_none(), "组头点击不得弹详情");
+        let l1 = st.layout(&cat, false);
+        let ch0_n = cat.group_chapters[0].len();
+        assert_eq!(l1.side_rows.len(), cat.groups.len() + cat.chapters.len() - ch0_n);
+        // 折叠组后该组章节行消失
+        let first_chapter_in_group0 = cat.group_chapters[0][0];
+        assert!(l1.side_rows.iter().all(|r| r.chapter != Some(first_chapter_in_group0)));
+        // 再点展开
+        st.on_press(&cat, false, p);
+        st.on_release(&cat, false, p, 110);
+        assert_eq!(st.groups_expanded[0], true);
+        assert_eq!(st.layout(&cat, false).side_rows.len(), cat.groups.len() + cat.chapters.len());
+    }
+
+    #[test]
+    fn chapter_row_switches_canvas_and_never_opens_popup() {
+        let cat = catalog();
+        let mut st = fresh_state(&cat);
+        assert_eq!(st.chapter_idx, 0);
+        let l0 = st.layout(&cat, false);
+        let row = l0
+            .side_rows
+            .iter()
+            .find(|r| r.chapter == Some(1))
+            .cloned()
+            .expect("应有章节 1 行");
         let p = center(row.rect);
         st.on_press(&cat, false, p);
         let (_c, eff) = st.on_release(&cat, false, p, 200);
         assert!(eff.is_none());
-        assert_eq!(st.selected_qi, qi, "侧栏点击应选中任务");
-        assert!(st.popup_qi.is_none(), "侧栏任务行点击不得打开详情弹窗");
-        // 画布已定位到该节点（节点落在主区中心附近）
+        assert_eq!(st.chapter_idx, 1, "点击章节行应切换当前画布章节");
+        assert!(st.popup_qi.is_none(), "点击章节行绝不打开任务详情弹窗");
+        // 画布节点切换到该章节的任务
+        let l1 = st.layout(&cat, false);
+        let want: BTreeSet<usize> = chapter_quest_indices(&cat, 1).into_iter().collect();
+        let got: BTreeSet<usize> = l1.nodes.iter().map(|n| n.qi).collect();
+        assert_eq!(got, want, "画布应显示章节 1 的全部任务节点");
+        assert!(want.len() >= 4, "章节内应有 4~8 个任务节点");
+        // 点节点才弹详情
+        let n0 = l1.nodes[0].clone();
+        st.on_press(&cat, false, n0.center);
+        st.on_release(&cat, false, n0.center, 210);
+        assert_eq!(st.popup_qi, Some(n0.qi), "点画布节点才打开详情弹窗");
+        // 弹窗打开时点弹窗外关闭，不误触底层
         let l2 = st.layout(&cat, false);
-        let n = l2.nodes.iter().find(|n| n.qi == qi).expect("节点应在当前章");
-        let main_cx = l2.main[0] + l2.main[2] * 0.5;
-        let main_cy = l2.main[1] + l2.main[3] * 0.5;
-        assert!(
-            (n.center[0] - main_cx).abs() <= n.radius + 2.0
-                && (n.center[1] - main_cy).abs() <= n.radius + 2.0,
-            "侧栏点击后画布应定位到该节点"
-        );
-        // 显式「详情」按钮才打开弹窗
-        let det = center(l2.detail_btn);
+        let outside = [l2.main[0] + 3.0, l2.main[1] + l2.main[3] - 3.0];
+        st.on_press(&cat, false, outside);
+        let (_c2, eff2) = st.on_release(&cat, false, outside, 220);
+        assert!(eff2.is_none());
+        assert!(st.popup_qi.is_none(), "点弹窗外应关闭弹窗");
+        // 底栏「详情」按钮打开选中任务的弹窗
+        let det = center(st.layout(&cat, false).detail_btn);
         st.on_press(&cat, false, det);
-        st.on_release(&cat, false, det, 210);
-        assert_eq!(st.popup_qi, Some(qi), "详情按钮应打开选中任务的弹窗");
-        assert!(st.layout(&cat, false).popup.is_some());
+        st.on_release(&cat, false, det, 230);
+        assert_eq!(st.popup_qi, Some(st.selected_qi), "详情按钮应打开选中任务的弹窗");
     }
 
     #[test]
-    fn circular_nodes_do_not_overlap_and_hit_uses_circle() {
+    fn chapter_switch_recenters_and_has_four_to_eight_nodes() {
         let cat = catalog();
         let mut st = fresh_state(&cat);
         for ci in 0..cat.chapters.len() {
-            st.chapter_idx = ci;
+            st.select_chapter(&cat, ci);
             let l = st.layout(&cat, false);
-            let qis = chapter_quest_indices(&cat, ci);
-            assert_eq!(l.nodes.len(), qis.len(), "每章节点数应等于章节任务数");
+            assert_eq!(l.nodes.len(), chapter_quest_indices(&cat, ci).len());
+            assert!(l.nodes.len() >= 4 && l.nodes.len() <= 8, "每章 4~8 个节点，章节 {ci} 实际 {}", l.nodes.len());
+            // 切章后默认居中：节点包围盒中心 ≈ 主区中心
+            let mut min_x = f32::MAX;
+            let mut max_x = f32::MIN;
+            let mut min_y = f32::MAX;
+            let mut max_y = f32::MIN;
+            for n in &l.nodes {
+                min_x = min_x.min(n.cell[0]);
+                max_x = max_x.max(n.cell[0] + n.cell[2]);
+                min_y = min_y.min(n.cell[1]);
+                max_y = max_y.max(n.cell[1] + n.cell[3]);
+            }
+            let cx = (min_x + max_x) * 0.5;
+            let cy = (min_y + max_y) * 0.5;
+            let mcx = l.main[0] + l.main[2] * 0.5;
+            let mcy = l.main[1] + l.main[3] * 0.5;
+            assert!((cx - mcx).abs() <= 2.0, "章节 {ci} 画布应水平居中，差 {}", (cx - mcx).abs());
+            assert!((cy - mcy).abs() <= 2.0, "章节 {ci} 画布应垂直居中，差 {}", (cy - mcy).abs());
+            // 节点不重叠
             for i in 0..l.nodes.len() {
                 for j in i + 1..l.nodes.len() {
-                    // 布局单元（含标签）不得重叠
-                    let a = l.nodes[i].cell;
-                    let b = l.nodes[j].cell;
-                    assert!(!rects_intersect(a, b), "节点单元不得重叠 chapter={ci}");
-                    // 圆形本身也不得重叠
                     let dx = l.nodes[i].center[0] - l.nodes[j].center[0];
                     let dy = l.nodes[i].center[1] - l.nodes[j].center[1];
                     assert!(
@@ -1848,55 +2294,10 @@ mod tests {
                 }
             }
         }
-        st.chapter_idx = 0;
-        let l = st.layout(&cat, false);
-        let n0 = l.nodes[0].clone();
-        // 圆心命中
-        assert_eq!(hit_test(&l, n0.center), Some(HitTarget::Node(n0.qi)));
-        // 圆周内一点命中
-        let inside = [n0.center[0] + n0.radius * 0.9, n0.center[1]];
-        assert_eq!(hit_test(&l, inside), Some(HitTarget::Node(n0.qi)));
-        // 外接矩形的角（圆外）不命中圆节点
-        let corner = [
-            n0.center[0] + n0.radius * 0.92,
-            n0.center[1] + n0.radius * 0.92,
-        ];
-        assert_ne!(hit_test(&l, corner), Some(HitTarget::Node(n0.qi)), "圆外角落不应命中节点");
     }
 
     #[test]
-    fn node_click_opens_popup_and_popup_outside_click_closes_without_underneath() {
-        let cat = catalog();
-        let mut st = fresh_state(&cat);
-        let l = st.layout(&cat, false);
-        let n0 = l.nodes[0].center;
-        let qi0 = l.nodes[0].qi;
-        st.on_press(&cat, false, n0);
-        let (_c, eff) = st.on_release(&cat, false, n0, 200);
-        assert!(eff.is_none());
-        assert_eq!(st.popup_qi, Some(qi0), "点画布节点应打开详情弹窗");
-        let l1 = st.layout(&cat, false);
-        assert!(l1.popup.is_some());
-        // 弹窗内「返回」关闭弹窗
-        let pop = l1.popup.clone().unwrap();
-        let back = center(pop.back);
-        st.on_press(&cat, false, back);
-        st.on_release(&cat, false, back, 210);
-        assert!(st.popup_qi.is_none());
-        // 再开，点弹窗外空白关闭且不误触底层节点/底栏
-        st.on_press(&cat, false, n0);
-        st.on_release(&cat, false, n0, 220);
-        assert!(st.popup_qi.is_some());
-        let l2 = st.layout(&cat, false);
-        let outside = [l2.main[0] + 3.0, l2.main[1] + l2.main[3] - 3.0];
-        st.on_press(&cat, false, outside);
-        let (_c2, eff2) = st.on_release(&cat, false, outside, 230);
-        assert!(eff2.is_none(), "点弹窗外不得触发底层按钮命令");
-        assert!(st.popup_qi.is_none(), "点弹窗外应关闭弹窗");
-    }
-
-    #[test]
-    fn drag_over_7px_cancels_click_but_pans_canvas() {
+    fn drag_over_7px_pans_and_under_7px_is_click() {
         let cat = catalog();
         let mut st = fresh_state(&cat);
         let l = st.layout(&cat, false);
@@ -1908,7 +2309,8 @@ mod tests {
         let (_c, eff) = st.on_release(&cat, false, [n0[0] + 8.0, n0[1] + 2.0], 300);
         assert!(eff.is_none());
         assert!(st.popup_qi.is_none(), "拖动超过 7px 不应触发节点");
-        assert!(st.pan[0] > pan0[0], "主区拖动应平移");
+        assert!((st.pan[0] - (pan0[0] + 8.0)).abs() < 0.01, "拖动应平移 x");
+        assert!((st.pan[1] - (pan0[1] + 2.0)).abs() < 0.01, "拖动应平移 y");
         // 位移 <7px 且落在节点 -> 打开弹窗
         let l2 = st.layout(&cat, false);
         let n2 = l2.nodes[0].center;
@@ -1922,6 +2324,156 @@ mod tests {
         st.on_drag(&cat, false, [det[0] + 9.0, det[1]], [9.0, 0.0], 1.0);
         st.on_release(&cat, false, [det[0] + 9.0, det[1]], 320);
         assert!(st.popup_qi.is_none(), "拖动超过 7px 不应触发详情按钮");
+    }
+
+    #[test]
+    fn pan_buttons_move_canvas_and_center_resets() {
+        let cat = catalog();
+        let mut st = fresh_state(&cat);
+        let l0 = st.layout(&cat, false);
+        // 五个按钮都在主区内、互不重叠
+        let btns = [l0.pan_up, l0.pan_down, l0.pan_left, l0.pan_right, l0.pan_center];
+        for (i, a) in btns.iter().enumerate() {
+            assert!(in_rect(l0.main, center(*a)), "平移按钮 {i} 应在主区内");
+            for (j, b) in btns.iter().enumerate() {
+                if i != j {
+                    assert!(!rects_intersect(*a, *b), "平移按钮不得重叠");
+                }
+            }
+        }
+        // 点 → 向右平移（内容左移）
+        let pr = center(l0.pan_right);
+        st.on_press(&cat, false, pr);
+        let (_c, eff) = st.on_release(&cat, false, pr, 400);
+        assert!(eff.is_none());
+        assert!((st.pan[0] + PAN_STEP).abs() < 0.01, "→ 应让 pan.x 减少一个步长，实际 {}", st.pan[0]);
+        assert!(st.popup_qi.is_none(), "平移按钮不得打开弹窗");
+        // 点 ← 回到原位
+        let pl = center(st.layout(&cat, false).pan_left);
+        st.on_press(&cat, false, pl);
+        st.on_release(&cat, false, pl, 410);
+        assert!(st.pan[0].abs() < 0.01, "← 应抵消 →");
+        // 点 ↓ / ↑
+        let pd = center(st.layout(&cat, false).pan_down);
+        st.on_press(&cat, false, pd);
+        st.on_release(&cat, false, pd, 420);
+        assert!(st.pan[1] < 0.0, "↓ 应让内容上移");
+        let pu = center(st.layout(&cat, false).pan_up);
+        st.on_press(&cat, false, pu);
+        st.on_release(&cat, false, pu, 430);
+        assert!(st.pan[1].abs() < 0.01, "↑ 应抵消 ↓");
+        // 点 ◎ 居中：非零偏移归零
+        st.pan = [37.0, -21.0];
+        let pc = center(st.layout(&cat, false).pan_center);
+        st.on_press(&cat, false, pc);
+        st.on_release(&cat, false, pc, 440);
+        assert_eq!(st.pan, [0.0, 0.0], "◎ 应把画布重置为自动居中");
+        // 平移按钮与节点不重叠（不会挡住第一个节点）
+        let l1 = st.layout(&cat, false);
+        for n in &l1.nodes {
+            for b in [l1.pan_up, l1.pan_down, l1.pan_left, l1.pan_right, l1.pan_center] {
+                assert!(!rects_intersect(n.cell, b), "平移按钮不得覆盖节点");
+            }
+        }
+    }
+
+    #[test]
+    fn locked_node_keeps_item_icon_and_only_adds_small_lock_badge() {
+        // 未解锁：仍然画物品图标（不替换成大锁），徽章为小锁
+        let (show, badge) = node_icon_plan(QuestStatus::Locked);
+        assert!(show, "未解锁节点必须保留物品图标");
+        assert_eq!(badge, BadgeKind::Lock, "未解锁节点右下角应叠小锁徽章");
+        // 已完成：图标 + 勾徽章
+        let (show_done, badge_done) = node_icon_plan(QuestStatus::Completed);
+        assert!(show_done);
+        assert_eq!(badge_done, BadgeKind::Check);
+        // 进行中 / 可领取：图标 + 无徽章
+        assert_eq!(node_icon_plan(QuestStatus::InProgress), (true, BadgeKind::None));
+        assert_eq!(node_icon_plan(QuestStatus::ReadyToClaim), (true, BadgeKind::None));
+        // 小锁徽章本身用 fill/quad 画（不靠字形），且比节点半径小得多
+        let mut d = CountingDraw::default();
+        draw_node_badge(&mut d, [100.0, 100.0], 8.0, BadgeKind::Lock, 1.0);
+        assert!(d.fills > 4, "小锁徽章应由 fill 组成");
+        assert_eq!(d.texts, 0, "徽章不得依赖文字字形");
+        let mut d2 = CountingDraw::default();
+        draw_node_badge(&mut d2, [100.0, 100.0], 8.0, BadgeKind::Check, 1.0);
+        assert!(d2.quads >= 2, "勾徽章应由 quad 线段组成");
+    }
+
+    #[test]
+    fn belt_edges_use_done_green_tracked_gold_pending_gray_and_draw_stripes() {
+        // 配色：完成绿、追踪金、未完成灰（看亮色斜纹/箭头）
+        let rgb = |c: u32| (((c >> 16) & 0xFF) as i32, ((c >> 8) & 0xFF) as i32, (c & 0xFF) as i32);
+        let (_, stripe_done, _) = edge_colors(EdgeKind::Done);
+        let (dr, dg, db) = rgb(stripe_done);
+        assert!(dg > dr && dg > db, "完成线应偏绿：{dr}/{dg}/{db}");
+        let (_, stripe_track, _) = edge_colors(EdgeKind::Tracked);
+        let (tr, tg, tb) = rgb(stripe_track);
+        assert!(tr > tb && tg > tb, "追踪线应偏金（红绿高于蓝）：{tr}/{tg}/{tb}");
+        let (_, stripe_pend, _) = edge_colors(EdgeKind::Pending);
+        let (pr, pg, pb) = rgb(stripe_pend);
+        assert!(
+            (pr - pg).abs() < 40 && (pg - pb).abs() < 70,
+            "未完成线应偏灰：{pr}/{pg}/{pb}"
+        );
+        // 三种配色互不相同
+        assert_ne!(edge_colors(EdgeKind::Done), edge_colors(EdgeKind::Tracked));
+        assert_ne!(edge_colors(EdgeKind::Done), edge_colors(EdgeKind::Pending));
+        assert_ne!(edge_colors(EdgeKind::Tracked), edge_colors(EdgeKind::Pending));
+        // kind 选择：追踪 > 完成 > 未完成
+        assert_eq!(edge_kind(true, true), EdgeKind::Tracked);
+        assert_eq!(edge_kind(true, false), EdgeKind::Done);
+        assert_eq!(edge_kind(false, false), EdgeKind::Pending);
+        assert_eq!(edge_kind(false, true), EdgeKind::Tracked);
+        // 运输带真的画出粗带 + 斜纹 + 箭头（大量 quad，不是单线）
+        let mut d = CountingDraw::default();
+        let stripes = draw_belt_edge(&mut d, [0.0, 0.0], [120.0, 0.0], 8.0, 7.0, BELT_PENDING);
+        assert!(stripes >= 5, "运输带应有多个斜纹分段，实际 {stripes}");
+        assert!(d.quads > stripes + 3, "运输带应含带体/挡边/箭头 quad，实际 {}", d.quads);
+        // 正交折线路径：同高两节点 -> 单段；不同高度 -> 3 段
+        let one = belt_route([0.0, 0.0], [100.0, 0.0], 7.0);
+        assert_eq!(one.len(), 1);
+        let three = belt_route([0.0, 0.0], [100.0, 60.0], 7.0);
+        assert_eq!(three.len(), 3, "跨行应走正交三段");
+        assert!(three[0].1[1] == 0.0, "第一段水平");
+        assert!((three[1].0[0] - three[1].1[0]).abs() < 0.01, "第二段竖直");
+    }
+
+    #[test]
+    fn scroll_and_zoom_anchor_keeps_world_point_fixed_and_cancels_click() {
+        let cat = catalog();
+        let mut st = fresh_state(&cat);
+        let l = st.layout(&cat, false);
+        let side_pt = [l.side_inner[0] + l.side_inner[2] * 0.5, l.side_inner[1] + 10.0];
+        st.on_scroll(&cat, false, side_pt, [0.0, -3.0], 1.0);
+        // 主区滚轮 = 以鼠标为不动点缩放
+        let z0 = st.zoom;
+        let main_pt = [l.main[0] + l.main[2] * 0.5, l.main[1] + l.main[3] * 0.5];
+        // 取鼠标下当前的世界坐标
+        let l_before = st.layout(&cat, false);
+        let eff0 = [l_before.base_pan[0] + st.pan[0], l_before.base_pan[1] + st.pan[1]];
+        let scale0 = l_before.ts * st.zoom;
+        let wx = (main_pt[0] - l_before.main[0] - eff0[0]) / scale0;
+        let wy = (main_pt[1] - l_before.main[1] - eff0[1]) / scale0;
+        st.on_scroll(&cat, false, main_pt, [0.0, 2.0], 1.0);
+        assert!(st.zoom > z0, "主区滚轮向上应放大");
+        let l_after = st.layout(&cat, false);
+        let eff1 = [l_after.base_pan[0] + st.pan[0], l_after.base_pan[1] + st.pan[1]];
+        let scale1 = l_after.ts * st.zoom;
+        let sx = l_after.main[0] + eff1[0] + wx * scale1;
+        let sy = l_after.main[1] + eff1[1] + wy * scale1;
+        assert!((sx - main_pt[0]).abs() <= 1.0 && (sy - main_pt[1]).abs() <= 1.0, "缩放应围绕鼠标不动点");
+        // 缩放按钮同样生效，且 1:1 复位
+        let zin = center(st.layout(&cat, false).zoom_in);
+        let zb = st.zoom;
+        st.on_press(&cat, false, zin);
+        st.on_release(&cat, false, zin, 500);
+        assert!(st.zoom > zb, "+ 按钮应放大");
+        let zres = center(st.layout(&cat, false).zoom_res);
+        st.on_press(&cat, false, zres);
+        st.on_release(&cat, false, zres, 510);
+        assert!((st.zoom - 1.0).abs() < 0.001, "1:1 应复位缩放");
+        assert_eq!(st.pan, [0.0, 0.0], "1:1 应复位平移");
     }
 
     #[test]
@@ -1986,10 +2538,26 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_collapse_maximizes_canvas() {
+        let cat = catalog();
+        let mut st = fresh_state(&cat);
+        let main_w_before = st.layout(&cat, false).main[2];
+        let tog = center(st.layout(&cat, false).side_toggle);
+        st.on_press(&cat, false, tog);
+        st.on_release(&cat, false, tog, 120);
+        assert!(st.side_collapsed);
+        let lc = st.layout(&cat, false);
+        assert!(lc.main[2] > main_w_before + 60.0, "折叠后主画布最大化");
+        assert_eq!(lc.side[2], 0.0);
+        assert!(lc.side_rows.is_empty());
+    }
+
+    #[test]
     fn banner_kind_classifies_success_and_failure() {
         assert!(banner_success("[任务] 已领取「木工入门」奖励：minecraft:torch x8"));
         assert!(banner_success("[任务] 正在追踪：石器时代"));
         assert!(banner_success("[任务] 已取消追踪"));
+        assert!(banner_success("[任务] 已切换到章节：初入荒野"));
         assert!(!banner_success("[任务] 任务「木工入门」的奖励已经领取过了"));
         assert!(!banner_success("[任务] 未知任务 id: questcore:craft_planks"));
         assert!(!banner_success("[任务] 参数后应有空格分隔"));
@@ -2004,51 +2572,19 @@ mod tests {
     #[test]
     fn tracked_chain_marks_prerequisites_of_tracked_quest() {
         let cat = catalog();
-        // 第二章第一个任务（kill_zombie）追踪时，其前置链应包含（mine_stone -> kill_zombie）
         let tracked = "questcore:kill_zombie";
         assert!(cat.find(tracked).is_some());
         let chain = tracked_chain(&cat, Some(tracked));
-        let s: BTreeSet<(String, String)> = chain;
-        assert!(s.contains(&("questcore:mine_stone".to_string(), "questcore:kill_zombie".to_string())));
-        assert!(s.contains(&("questcore:craft_planks".to_string(), "questcore:mine_stone".to_string())));
-        // 无追踪时为空
+        assert!(chain.contains(&("questcore:mine_stone".to_string(), "questcore:kill_zombie".to_string())));
+        assert!(chain.contains(&("questcore:craft_planks".to_string(), "questcore:mine_stone".to_string())));
         assert!(tracked_chain(&cat, None).is_empty());
-        // 每条边都对应真实前置关系
-        for (from, to) in &s {
+        for (from, to) in &chain {
             let toq = &cat.quests[cat.find(to).unwrap()];
             assert!(toq.prerequisites.contains(from), "追踪链边必须是真实前置");
         }
     }
 
-    #[test]
-    fn scroll_and_zoom_scale_with_sensitivity_and_cancel_click() {
-        let cat = catalog();
-        let mut st = fresh_state(&cat);
-        for i in 0..st.chapters_expanded.len() {
-            st.chapters_expanded[i] = false;
-        }
-        let l = st.layout(&cat, false);
-        assert!(l.side_max_scroll >= 0.0);
-        let side_pt = [l.side_inner[0] + l.side_inner[2] * 0.5, l.side_inner[1] + 10.0];
-        st.on_scroll(&cat, false, side_pt, [0.0, -3.0], 1.0);
-        let _ = st.scroll_y;
-        // 主区滚动 = 缩放
-        let z0 = st.zoom;
-        let main_pt = [l.main[0] + l.main[2] * 0.5, l.main[1] + l.main[3] * 0.5];
-        st.on_scroll(&cat, false, main_pt, [0.0, 2.0], 1.0);
-        assert!(st.zoom > z0, "主区滚轮向上应放大");
-        let z1 = st.zoom;
-        st.on_scroll(&cat, false, main_pt, [0.0, -2.0], 2.0);
-        assert!(st.zoom < z1, "灵敏度更大地向下滑应缩小更多");
-        // 缩放按钮同样生效
-        let zin = center(st.layout(&cat, false).zoom_in);
-        let zb = st.zoom;
-        st.on_press(&cat, false, zin);
-        st.on_release(&cat, false, zin, 500);
-        assert!(st.zoom > zb);
-    }
-
-    // ====== 验证圆/圆环/线段确实用 fill/quad 近似（无 circle API），且点落圆内命中 =====
+    // ====== 验证圆/圆环/线段/运输带确实用 fill/quad 近似（无 circle API） ======
     #[derive(Default)]
     struct CountingDraw {
         fills: usize,
@@ -2081,21 +2617,16 @@ mod tests {
     #[test]
     fn circles_and_lines_use_fill_and_quad_primitives() {
         let mut d = CountingDraw::default();
-        // 实心圆 -> 多条水平 fill
         fill_circle(&mut d, 100.0, 100.0, 20.0, 0xFFFFFFFF);
-        let f1 = d.fills;
-        assert!(f1 >= 8, "圆应由多条 fill 扫描线近似，实际 {f1}");
-        // 圆环 -> quad 扇段
+        assert!(d.fills >= 8, "圆应由多条 fill 扫描线近似，实际 {}", d.fills);
         stroke_circle(&mut d, 100.0, 100.0, 20.0, 16.0, 0xFF00FF00, 24);
         assert!(d.quads >= 24, "圆环应由多段 quad 近似，实际 {}", d.quads);
-        // 线段 + 箭头 -> quad
         let q0 = d.quads;
         stroke_line(&mut d, [0.0, 0.0], [40.0, 0.0], 2.0, 0xFFFFFFFF);
         assert!(d.quads > q0, "线段应使用 quad");
         let q1 = d.quads;
         arrow_head(&mut d, [40.0, 0.0], [1.0, 0.0], 6.0, 0xFFFFFFFF);
         assert!(d.quads > q1, "箭头应使用 quad");
-        // 锁/勾图标也不调未实现的 circle API（只靠 fill/quad）
         let t0 = d.texts;
         draw_lock_icon(&mut d, [50.0, 50.0], 12.0, 0xFFFFFFFF);
         draw_check_icon(&mut d, [80.0, 50.0], 12.0, 0xFFFFFFFF);
@@ -2104,9 +2635,7 @@ mod tests {
     }
 
     #[test]
-    fn full_screen_draw_works_on_both_statuses_without_crashing() {
-        // 构造一个最小 ClientHost 不可得，直接测几何与状态映射：避免在无游戏环境伪造 host。
-        // 只验证会绘制 23 个任务的章节都有节点与连线，且不同章节切换后布局缓存不串章。
+    fn world_layout_per_chapter_matches_hierarchy_and_cache() {
         let cat = catalog();
         for ci in 0..cat.chapters.len() {
             let (world, edges) = chapter_world_layout(&cat, ci);
@@ -2114,18 +2643,24 @@ mod tests {
             assert_eq!(world.len(), qis.len());
             for w in &world {
                 assert!(qis.contains(&w.qi));
-            }
-            // 跨章不串：所有 world.qi 必须归属当前章
-            for w in &world {
                 assert_eq!(&cat.quests[w.qi].chapter, &cat.chapters[ci]);
+                assert_eq!(&cat.quests[w.qi].group, &cat.chapter_group[ci]);
             }
-            let _ = edges;
+            // 每条边都在本章内
+            for (a, b) in &edges {
+                assert!(qis.contains(a) && qis.contains(b), "跨章边不应出现在画布内");
+            }
         }
-        // 连续两次同一章调用命中缓存（结果相等）
         let (w1, e1) = chapter_world_layout(&cat, 0);
         let (w2, e2) = chapter_world_layout(&cat, 0);
         assert_eq!(w1.len(), w2.len());
         assert_eq!(e1.len(), e2.len());
+        // 分组章节索引与章节组映射一致
+        for gi in 0..cat.groups.len() {
+            for ci in &cat.group_chapters[gi] {
+                assert_eq!(&cat.chapter_group[*ci], &cat.groups[gi]);
+            }
+        }
     }
 
     #[test]

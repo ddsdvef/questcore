@@ -1,6 +1,7 @@
 {
   "id": "questcore:craft_bow",
-  "chapter": "第二章 · 猎魔试炼",
+  "group": "第二章 · 猎魔试炼",
+  "chapter": "夜之试炼",
   "title": "自制猎弓",
   "subtitle": "支线：自制猎弓",
   "short_hint": "用木棍和线合成 1 把弓。",

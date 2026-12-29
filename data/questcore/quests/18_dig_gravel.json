@@ -1,6 +1,7 @@
 {
   "id": "questcore:dig_gravel",
-  "chapter": "第三章 · 地下探险",
+  "group": "第三章 · 地下探险",
+  "chapter": "深岩宝藏",
   "title": "沙砾淘金",
   "subtitle": "支线：沙砾淘金",
   "short_hint": "挖 8 块沙砾，看看能筛出多少燧石。",

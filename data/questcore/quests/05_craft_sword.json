@@ -1,6 +1,7 @@
 {
   "id": "questcore:craft_sword",
-  "chapter": "第一章 · 新手启程",
+  "group": "第一章 · 新手启程",
+  "chapter": "石器时代",
   "title": "护身兵刃",
   "subtitle": "并行：护身兵刃",
   "short_hint": "再合一把石剑，夜晚才有底气出门。",

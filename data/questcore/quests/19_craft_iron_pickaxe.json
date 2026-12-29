@@ -1,6 +1,7 @@
 {
   "id": "questcore:craft_iron_pickaxe",
-  "chapter": "第三章 · 地下探险",
+  "group": "第三章 · 地下探险",
+  "chapter": "深岩宝藏",
   "title": "铁镐进阶",
   "subtitle": "第七步：铁镐进阶",
   "short_hint": "用铁锭和木棍合成 1 把铁镐。",

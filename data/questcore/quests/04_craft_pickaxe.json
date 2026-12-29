@@ -1,6 +1,7 @@
 {
   "id": "questcore:craft_pickaxe",
-  "chapter": "第一章 · 新手启程",
+  "group": "第一章 · 新手启程",
+  "chapter": "石器时代",
   "title": "打造利器",
   "subtitle": "第三步：打造利器",
   "short_hint": "用木棍与石料在工作台合成石镐。",

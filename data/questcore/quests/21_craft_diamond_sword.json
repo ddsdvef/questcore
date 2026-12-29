@@ -1,6 +1,7 @@
 {
   "id": "questcore:craft_diamond_sword",
-  "chapter": "第三章 · 地下探险",
+  "group": "第三章 · 地下探险",
+  "chapter": "深岩宝藏",
   "title": "钻石锋刃",
   "subtitle": "并行：钻石锋刃",
   "short_hint": "用钻石与木棍合成 1 把钻石剑。",

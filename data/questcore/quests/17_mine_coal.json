@@ -1,6 +1,7 @@
 {
   "id": "questcore:mine_coal",
-  "chapter": "第三章 · 地下探险",
+  "group": "第三章 · 地下探险",
+  "chapter": "深岩宝藏",
   "title": "能源储备",
   "subtitle": "并行：能源储备",
   "short_hint": "再挖 6 块煤矿石，照明与熔炼都要用。",

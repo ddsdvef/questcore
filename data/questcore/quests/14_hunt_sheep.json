@@ -1,6 +1,7 @@
 {
   "id": "questcore:hunt_sheep",
-  "chapter": "第二章 · 猎魔试炼",
+  "group": "第二章 · 猎魔试炼",
+  "chapter": "夜之试炼",
   "title": "羊毛储备",
   "subtitle": "支线：羊毛储备",
   "short_hint": "顺手击杀 3 只羊，取 4 块白色羊毛。",

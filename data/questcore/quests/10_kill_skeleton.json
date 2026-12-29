@@ -1,6 +1,7 @@
 {
   "id": "questcore:kill_skeleton",
-  "chapter": "第二章 · 猎魔试炼",
+  "group": "第二章 · 猎魔试炼",
+  "chapter": "夜之试炼",
   "title": "百步穿杨",
   "subtitle": "第五步：百步穿杨",
   "short_hint": "注意走位躲避箭矢，击杀 3 只骷髅。",

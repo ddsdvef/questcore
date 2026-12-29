@@ -1,6 +1,7 @@
 {
   "id": "questcore:gather_log",
-  "chapter": "第一章 · 新手启程",
+  "group": "第一章 · 新手启程",
+  "chapter": "初入荒野",
   "title": "伐木伐木",
   "subtitle": "支线：木材储备",
   "short_hint": "找棵树，砍 6 块原木备用。",

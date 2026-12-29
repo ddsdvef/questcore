@@ -1,6 +1,7 @@
 {
   "id": "questcore:kill_creeper",
-  "chapter": "第二章 · 猎魔试炼",
+  "group": "第二章 · 猎魔试炼",
+  "chapter": "夜之试炼",
   "title": "拆弹专家",
   "subtitle": "并行：拆弹专家",
   "short_hint": "别让它贴脸！击杀 2 只苦力怕。",

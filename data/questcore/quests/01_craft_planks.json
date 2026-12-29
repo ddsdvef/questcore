@@ -1,6 +1,7 @@
 {
   "id": "questcore:craft_planks",
-  "chapter": "第一章 · 新手启程",
+  "group": "第一章 · 新手启程",
+  "chapter": "初入荒野",
   "title": "木工入门",
   "subtitle": "第一步：木工入门",
   "short_hint": "砍树得原木，在背包合成格把原木做成木板。",

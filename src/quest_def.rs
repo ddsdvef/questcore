@@ -59,6 +59,9 @@ pub struct Objective {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Quest {
     pub id: String,
+    /// 章节组名（顶层分组，如「第一章 · 新手启程」）。
+    pub group: String,
+    /// 章节名（组内章节，如「初入荒野」）；画布一次显示一个章节内的全部任务节点。
     pub chapter: String,
     pub title: String,
     /// 可选阶段标题，如「第三步：夜晚试炼」；HUD 第一行优先显示它。空缺时回退 `title`。
@@ -224,6 +227,13 @@ pub fn parse_quest_value(v: &Value) -> Result<Quest, String> {
         return Err(format!("非法任务 id: {raw_id}"));
     }
 
+    let group = v
+        .get("group")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("默认章节组")
+        .to_string();
     let chapter = v
         .get("chapter")
         .and_then(Value::as_str)
@@ -329,20 +339,33 @@ pub fn parse_quest_value(v: &Value) -> Result<Quest, String> {
         other => return Err(format!("不支持的 reward.type '{other}'（支持 item/xp）")),
     };
 
-    Ok(Quest { id, chapter, title, subttitle, description, short_hint, icon, objective, prerequisites, reward })
+    Ok(Quest { id, group, chapter, title, subttitle, description, short_hint, icon, objective, prerequisites, reward })
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct QuestCatalog {
     pub quests: Vec<Quest>,
     pub by_id: BTreeMap<String, usize>,
+    /// 章节组名（按首次出现顺序）。
+    pub groups: Vec<String>,
+    /// 章节名（按首次出现顺序）。
     pub chapters: Vec<String>,
+    /// 与 `chapters` 一一对应的章节组名。
+    pub chapter_group: Vec<String>,
+    /// 每个章节组下的章节索引（与 `groups` 一一对应）。
+    pub group_chapters: Vec<Vec<usize>>,
     pub errors: Vec<String>,
 }
 
 impl QuestCatalog {
     pub fn find(&self, raw_id: &str) -> Option<usize> {
         self.by_id.get(&canon_id(raw_id)).copied()
+    }
+
+    /// 章节所属的章节组索引。
+    pub fn group_index_of_chapter(&self, chapter_idx: usize) -> Option<usize> {
+        let name = self.chapter_group.get(chapter_idx)?;
+        self.groups.iter().position(|g| g == name)
     }
 }
 
@@ -427,8 +450,18 @@ pub fn build_catalog(sources: &[(&str, &str)]) -> QuestCatalog {
         .map(|(i, q)| (q.id.clone(), i))
         .collect();
     for q in &cat.quests {
+        if !cat.groups.contains(&q.group) {
+            cat.groups.push(q.group.clone());
+            cat.group_chapters.push(Vec::new());
+        }
         if !cat.chapters.contains(&q.chapter) {
+            let gi = cat.groups.iter().position(|g| g == &q.group).unwrap_or(0);
             cat.chapters.push(q.chapter.clone());
+            cat.chapter_group.push(q.group.clone());
+            let ci = cat.chapters.len() - 1;
+            if let Some(list) = cat.group_chapters.get_mut(gi) {
+                list.push(ci);
+            }
         }
     }
     cat
