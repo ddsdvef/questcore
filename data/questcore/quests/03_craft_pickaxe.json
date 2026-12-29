@@ -2,8 +2,19 @@
   "id": "questcore:craft_pickaxe",
   "chapter": "第一章 · 新手启程",
   "title": "打造利器",
+  "subtitle": "第三步：打造利器",
+  "short_hint": "用木棍与圆石在工作台合成石镐。",
   "description": "用圆石与木棍在工作台合成 1 把石镐。",
-  "objective": { "type": "craft", "target": "minecraft:stone_pickaxe", "count": 1 },
-  "prerequisites": ["questcore:mine_stone"],
-  "reward": { "type": "xp", "count": 30 }
+  "objective": {
+    "type": "craft",
+    "target": "minecraft:stone_pickaxe",
+    "count": 1
+  },
+  "prerequisites": [
+    "questcore:mine_stone"
+  ],
+  "reward": {
+    "type": "xp",
+    "count": 30
+  }
 }

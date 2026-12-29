@@ -37,6 +37,8 @@ impl QuestStatus {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct QuestProgress {
     pub tracked_id: Option<String>,
+    /// 首次进世界是否已发过《任务手册》（只发一次，不因每次重进而重复）。
+    pub book_given: bool,
     pub progress: BTreeMap<String, u32>,
     pub completed: BTreeSet<String>,
     pub rewarded: BTreeSet<String>,
@@ -389,6 +391,7 @@ pub fn to_compound(st: &QuestProgress, catalog: &QuestCatalog) -> Compound {
 
     Compound::from([
         ("v".into(), Tag::Int(FORMAT_VERSION)),
+        ("book_given".into(), Tag::Int(if normalized.book_given { 1 } else { 0 })),
         ("tracked_id".into(), tag_str(&tracked)),
         ("progress".into(), Tag::List(entries)),
         ("completed".into(), Tag::List(completed)),
@@ -431,6 +434,9 @@ pub fn from_compound_checked(c: &Compound, catalog: &QuestCatalog) -> (QuestProg
     let mut warnings: Vec<String> = Vec::new();
     let mut st = QuestProgress::default();
 
+    if let Some(b) = read_tag_u32(c, &["book_given"]) {
+        st.book_given = b > 0;
+    }
     if let Some(v) = read_tag_u32(c, &["v"]) {
         if v > FORMAT_VERSION as u32 {
             warnings.push(format!("存档进度格式版本 v{v} 高于当前支持的 v{FORMAT_VERSION}，将尽力迁移并 normalize"));

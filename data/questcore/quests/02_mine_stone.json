@@ -2,8 +2,20 @@
   "id": "questcore:mine_stone",
   "chapter": "第一章 · 新手启程",
   "title": "石器时代",
+  "subtitle": "第二步：石器时代",
+  "short_hint": "先做木镐，向下挖掘圆石。",
   "description": "制作木镐后向下挖掘，破坏 10 块石头。",
-  "objective": { "type": "break", "target": "minecraft:stone", "count": 10 },
-  "prerequisites": ["questcore:craft_planks"],
-  "reward": { "type": "item", "item": "minecraft:iron_ingot", "count": 2 }
+  "objective": {
+    "type": "break",
+    "target": "minecraft:stone",
+    "count": 10
+  },
+  "prerequisites": [
+    "questcore:craft_planks"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:iron_ingot",
+    "count": 2
+  }
 }

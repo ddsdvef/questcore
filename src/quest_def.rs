@@ -15,6 +15,14 @@ pub enum ObjType {
 }
 
 impl ObjType {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Craft => "合成",
+            Self::Break => "破坏",
+            Self::Kill => "击杀",
+        }
+    }
+
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "craft" | "item_crafted" => Some(Self::Craft),
@@ -53,10 +61,84 @@ pub struct Quest {
     pub id: String,
     pub chapter: String,
     pub title: String,
+    /// 可选阶段标题，如「第三步：夜晚试炼」；HUD 第一行优先显示它。空缺时回退 `title`。
+    pub subttitle: String,
     pub description: String,
+    /// 可选 HUD 简短提示（1~2 行内自动换行）；空缺时回退 `description`。
+    pub short_hint: String,
     pub objective: Objective,
     pub prerequisites: Vec<String>,
     pub reward: Reward,
+}
+
+/// 目标 id 末尾段 -> 中文短名（用于 HUD 与节点文本）；未知就用末尾段原文。
+pub fn label_of_target(target: &str) -> String {
+    let first = target.split('|').next().unwrap_or(target).trim();
+    if let Some(tag) = first.strip_prefix('#') {
+        let full = tag.split(':').next().unwrap_or(tag);
+        let mut last = tag;
+        for part in tag.split(':') {
+            last = part;
+        }
+        let _ = full;
+        return match last {
+            "planks" => "木板".to_string(),
+            "logs" => "原木".to_string(),
+            _ => last.to_string(),
+        };
+    }
+    let mut tail = first;
+    for part in first.split(':') {
+        tail = part;
+    }
+    match tail {
+        "stone" => "石头".to_string(),
+        "oak_planks" => "木板".to_string(),
+        "oak_log" => "原木".to_string(),
+        "stone_pickaxe" => "石镐".to_string(),
+        "zombie" => "僵尸".to_string(),
+        "skeleton" => "骷髅".to_string(),
+        "torch" => "火把".to_string(),
+        "iron_ingot" => "铁锭".to_string(),
+        "golden_apple" => "金苹果".to_string(),
+        _ => tail.to_string(),
+    }
+}
+
+/// 物品 id -> 中文短名（奖励列表与弹窗显示）；未知就用末尾段原文。
+pub fn label_of_item_id(item: &str) -> String {
+    label_of_target(item)
+}
+
+/// 目标图标可用的物品 id（标签型目标只在已知映射里找一个代表物品；否则 None）。
+pub fn objective_item_id(target: &str) -> Option<String> {
+    let first = target.split('|').next().unwrap_or(target).trim();
+    if first.strip_prefix('#').is_some() {
+        let id = first.trim_start_matches('#');
+        let full = if id.contains(':') { id.to_string() } else { format!("minecraft:{id}") };
+        return match full.as_str() {
+            "minecraft:planks" => Some("minecraft:oak_planks".to_string()),
+            "minecraft:logs" => Some("minecraft:oak_log".to_string()),
+            _ => None,
+        };
+    }
+    Some(first.to_string())
+}
+
+/// HUD 第二行：`击杀：僵尸 0/5` / `合成：木板 0/8`。
+pub fn objective_line(q: &Quest, cur: u32) -> String {
+    format!(
+        "{}：{} {}/{}",
+        q.objective.kind.word(),
+        label_of_target(&q.objective.target),
+        cur,
+        q.objective.count
+    )
+}
+
+/// 任务首行标题：优先 subttitle，回退 title。
+pub fn headline(q: &Quest) -> String {
+    if q.subttitle.is_empty() { q.title.clone() } else { q.subttitle.clone() }
 }
 
 /// 规范化任务 id：去空白、去开头 `#`、转小写；没有命名空间时补 `questcore:`。
@@ -119,6 +201,20 @@ pub fn parse_quest_value(v: &Value) -> Result<Quest, String> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim()
+        .to_string();
+    // 可选阶段标题：`subtitle` 优先，向后兼容旧名 `step`
+    let subttitle = v
+        .get("subtitle")
+        .and_then(Value::as_str)
+        .or_else(|| v.get("step").and_then(Value::as_str))
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let short_hint = v
+        .get("short_hint")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
         .to_string();
 
     let obj = v.get("objective").ok_or("缺少 objective 对象")?;
@@ -185,7 +281,7 @@ pub fn parse_quest_value(v: &Value) -> Result<Quest, String> {
         other => return Err(format!("不支持的 reward.type '{other}'（支持 item/xp）")),
     };
 
-    Ok(Quest { id, chapter, title, description, objective, prerequisites, reward })
+    Ok(Quest { id, chapter, title, subttitle, description, short_hint, objective, prerequisites, reward })
 }
 
 #[derive(Clone, Debug, Default)]
@@ -319,6 +415,31 @@ mod tests {
             r##"{{"id":"{id}","title":"T {id}","description":"d","objective":{{"type":"craft","target":"#minecraft:planks","count":4}},"prerequisites":[{}],"reward":{{"type":"xp","count":10}}}}"##,
             pres.join(",")
         )
+    }
+
+    #[test]
+    fn optional_subtitle_and_short_hint_are_bacward_compattible() {
+        // 旧 JSON（没有 subttitle / short_hint）解析后两字段为空，headline 回退 title
+        let old = parse_quest_json(&sample("old", &[])).unwrap();
+        assert!(old.subttitle.is_empty());
+        assert!(old.short_hint.is_empty());
+        assert_eq!(headline(&old), old.title);
+        // 新 JSON 有这两个可选字段
+        let new = parse_quest_json(r##"{"id":"n","title":"T n","subtitle":"第一步：新程","short_hint":"砍树去！","description":"d","objective":{"type":"craft","target":"#minecraft:planks","count":4},"prerequisites":[],"reward":{"type":"xp","count":10}}"##).unwrap();
+        assert_eq!(new.subttitle, "第一步：新程");
+        assert_eq!(new.short_hint, "砍树去！");
+        assert_eq!(headline(&new), "第一步：新程");
+        // 内置 5 个任务都有 subttitle 与 short_hint（HUD 三行需求）
+        for q in &catalog().quests {
+            assert!(!q.subttitle.is_empty(), "内置任务 {} 缺 subttitle", q.id);
+            assert!(!q.short_hint.is_empty(), "内置任务 {} 缺 short_hint", q.id);
+        }
+        // objective_line 格式：`合成：木板 0/8`（中文名 + 进度）
+        assert_eq!(objective_line(&catalog().quests[0], 0), "合成：木板 0/8");
+        // 旧字段名 step 也兼容为阶段标题（subtitle 缺省时回退）
+        let stepped = parse_quest_json(r##"{"id":"s","title":"T s","step":"旧步名","description":"d","objective":{"type":"craft","target":"#minecraft:planks","count":4},"prerequisites":[],"reward":{"type":"xp","count":10}}"##).unwrap();
+        assert_eq!(stepped.subttitle, "旧步名");
+        assert_eq!(headline(&stepped), "旧步名");
     }
 
     #[test]

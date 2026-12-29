@@ -174,12 +174,53 @@ pub fn on_block_broken(host: &mut dyn ServerHost, player: PlayerRef, block: Bloc
     on_progress_event(host, player.uuid(), ObjType::Break, c, 1);
 }
 
+fn give_book_once(host: &mut dyn ServerHost, player: PlayerRef) {
+    let Some(mut st) = state_get(host, player.uuid()) else { return };
+    if st.book_given {
+        return;
+    }
+    let Ok(book_id) = Identifier::parse("questcore:quest_book") else { return };
+    let Some(book_key) = host.item_key(&book_id) else { return };
+    // 玩家背包里已经有任务手册（旧档/手动获得）就不再发
+    let has_book = player
+        .with_inventory(host, |view| {
+            view.iter().any(|(_, s)| s.item() == book_key)
+        })
+        .unwrap_or(false);
+    if !has_book {
+        if let Some(stack) = ItemStack::new(book_key, 1) {
+            match player.give_stack(host, stack) {
+                Ok(None) => {}
+                Ok(Some(_rest)) => {
+                    tell(
+                        host,
+                        player,
+                        "§e[QuestCore] 背包已满，任务手册掉落在你脚下，记得捡起。",
+                    );
+                }
+                Err(_) => {
+                    // 发放失败（极端情况）：不标记已发，下次登录再试；不崩不丢进度
+                    tell(
+                        host,
+                        player,
+                        "§e[QuestCore] 暂时无法发放任务手册，可输入 /quest 打开任务书。",
+                    );
+                    return;
+                }
+            }
+        }
+    }
+    st.book_given = true;
+    commit_state(host, player.uuid(), st);
+}
+
 pub fn on_player_login(host: &mut dyn ServerHost, player: PlayerRef) {
     ensure_player_synced(host, player.uuid(), true);
+    give_book_once(host, player);
     tell(
         host,
         player,
-        "§b[QuestCore] 任务书已就绪：右键任务手册或输入 /quest 打开，右上角显示追踪进度。",
+        "§b[QuestCore] 任务书已就绪：按 K 或输入 /quest 打开，右键任务手册也可打开；右上角显示追踪进度。",
     );
 }
 

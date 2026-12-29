@@ -29,6 +29,7 @@ pub(crate) const SCREEN_ID: &str = "questcore";
 
 static PROGRESS_KEY: OnceLock<AttachmentKey<QuestProgress>> = OnceLock::new();
 pub(crate) static SET_HUD_SHOWN: OnceLock<SettingKey> = OnceLock::new();
+pub(crate) static SET_HUD_COLLAPSED: OnceLock<SettingKey> = OnceLock::new();
 pub(crate) static SET_BIG_TEXT: OnceLock<SettingKey> = OnceLock::new();
 pub(crate) static SET_SCROLL_SENSITIVITY: OnceLock<SettingKey> = OnceLock::new();
 
@@ -46,6 +47,7 @@ pub(crate) static CLIENT_TICK: AtomicU32 = AtomicU32::new(0);
 // 客户端只读进度缓存（服务端附件同步副本）。打开屏幕时 local_player 仍在，只有真正退出世界才清空。
 static CLIENT_PROGRESS: Mutex<Option<QuestProgress>> = Mutex::new(None);
 static CLIENT_GREETED: AtomicBool = AtomicBool::new(false);
+static MOD_KEY_MAPPING: Mutex<Option<ModKeyMappingRef>> = Mutex::new(None);
 
 pub(crate) fn request_close() {
     CLOSE_REQUESTED.store(true, Ordering::Relaxed);
@@ -101,6 +103,47 @@ fn drain_client_queues(host: &mut dyn ClientHost) {
     if let Some(st) = read_synced_progress(host) {
         if let Ok(mut g) = CLIENT_PROGRESS.lock() {
             *g = Some(st);
+        }
+    }
+}
+
+/// 解析并缓存 K 键映射句柄（只在注册表就绪后成功一次；句柄会跟聊天/界面变化保持不变）。
+pub(crate) fn resolve_key_mapping_once(host: &dyn ClientHost) {
+    if let Ok(mut g) = MOD_KEY_MAPPING.lock() {
+        if g.is_none() {
+            if let Ok(m) = host.mod_key_mapping("questcore", "open_book") {
+                *g = Some(m);
+            }
+        }
+    }
+}
+
+/// 游戏内且无任何界面（`playing`）时，消费一次 K 键点击 -> 打开任务书。
+/// 打开界面时 `consume_click` 的点击计数被游戏丢弃（不加入），故只在无屏时生效；
+/// 任务屏内关闭改由 `screen_key_pressed_pre` 处理 K。
+pub(crate) fn poll_mod_key_open_book(host: &mut dyn ClientHost) {
+    if !host.playing() {
+        return;
+    }
+    if host.mod_screen().is_some() {
+        return;
+    }
+    let mut m_ref: Option<ModKeyMappingRef> = None;
+    if let Ok(g) = MOD_KEY_MAPPING.lock() {
+        m_ref = g.clone();
+    }
+    let Some(m) = m_ref else {
+        resolve_key_mapping_once(host);
+        return;
+    };
+    match m.consume_click(host) {
+        Ok(true) => open_quest_screen(host),
+        Ok(false) => {}
+        Err(_) => {
+            // 句柄失效（客户端或注册表替换）：重新解析一次
+            if let Ok(mut g) = MOD_KEY_MAPPING.lock() {
+                *g = None;
+            }
         }
     }
 }
@@ -192,6 +235,14 @@ impl Hooks for QuestCoreMod {
             Ok(k) => { let _ = SET_BIG_TEXT.set(k); }
             Err(e) => log::error!(target: "questcore", "register setting big_text failed: {:?}", e),
         }
+        match r.register_setting(SettingSpec::toggle(
+            "hud_collapsed",
+            "questcore.setting.hud_collapsed",
+            false,
+        )) {
+            Ok(k) => { let _ = SET_HUD_COLLAPSED.set(k); }
+            Err(e) => log::error!(target: "questcore", "register setting hud_collapsed failed: {:?}", e),
+        }
         match r.register_setting(SettingSpec::range(
             "scroll_sensitivity",
             "questcore.setting.scroll_sensitivity",
@@ -214,6 +265,13 @@ impl Hooks for QuestCoreMod {
             Ok(k) => { let _ = PROGRESS_KEY.set(k); }
             Err(e) => log::error!(target: "questcore", "register attachment questcore:progress failed: {:?}", e),
         }
+
+        r.register_key_mapping(
+            KeyRegistration::new("open_book", "key.keyboard.k")
+                .label("questcore.key.open_book")
+                .category("questcore.keys")
+                .context(KeyConflictContext::InGame),
+        );
 
         let book_key = r.item_key("questcore:quest_book");
         r.item_part(book_key, QuestBookPart);
@@ -266,8 +324,13 @@ impl Hooks for QuestCoreMod {
         CLIENT_TICK.fetch_add(1, Ordering::Relaxed);
         drain_client_queues(host);
 
-        if host.local_player().is_some() && !CLIENT_GREETED.swap(true, Ordering::Relaxed) {
-            let _ = host.chat_line(Text::literal("§b[QuestCore] 右键任务手册或输入 /quest 打开任务书，右上角显示追踪进度。"));
+        if host.local_player().is_some() {
+            // 进世界后只保留服务端那一条 [QuestCore] 提示；此处不再重复聊天提示。
+            let _ = CLIENT_GREETED.swap(true, Ordering::Relaxed);
+            // 解析并缓存 K 键映射句柄（client 注册表就绪后成功）
+            resolve_key_mapping_once(host);
+            // 游戏内无屏幕时轮询 K 键点击 -> 开任务书
+            poll_mod_key_open_book(host);
         }
     }
 
@@ -296,7 +359,7 @@ impl Hooks for QuestCoreMod {
         if host.mod_screen() != Some(SCREEN_ID) && event.screen.mod_screen != Some(SCREEN_ID) {
             return Flow::Continue;
         }
-        if event.key == "key.keyboard.escape" {
+        if event.key == "key.keyboard.escape" || event.key == "key.keyboard.k" {
             request_close();
             return Flow::Cancel;
         }
@@ -375,8 +438,13 @@ impl Hooks for QuestCoreMod {
             None
         };
         match eff {
-            Some(ui::UiEffect::RequestClose) => request_close(),
             Some(ui::UiEffect::RawCommand(cmd)) => queue_cmd(cmd),
+            Some(ui::UiEffect::ToggleHudCollapsed) => {
+                if let Some(k) = SET_HUD_COLLAPSED.get() {
+                    let cur = setting_bool(&SET_HUD_COLLAPSED, host, false);
+                    let _ = host.set_setting(*k, SettingValue::Toggle(!cur));
+                }
+            }
             None => {}
         }
         Flow::Cancel

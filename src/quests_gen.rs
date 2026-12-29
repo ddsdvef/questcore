@@ -4,33 +4,68 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
   "id": "questcore:craft_planks",
   "chapter": "第一章 · 新手启程",
   "title": "木工入门",
+  "subtitle": "第一步：木工入门",
+  "short_hint": "砍树得原木，在背包合成格把原木做成木板。",
   "description": "把砍下的原木放进合成格，合成 8 块任意木板。",
-  "objective": { "type": "craft", "target": "#minecraft:planks", "count": 8 },
+  "objective": {
+    "type": "craft",
+    "target": "#minecraft:planks",
+    "count": 8
+  },
   "prerequisites": [],
-  "reward": { "type": "item", "item": "minecraft:torch", "count": 8 }
+  "reward": {
+    "type": "item",
+    "item": "minecraft:torch",
+    "count": 8
+  }
 }"###),
     ("02_mine_stone.json", r###"{
   "id": "questcore:mine_stone",
   "chapter": "第一章 · 新手启程",
   "title": "石器时代",
+  "subtitle": "第二步：石器时代",
+  "short_hint": "先做木镐，向下挖掘圆石。",
   "description": "制作木镐后向下挖掘，破坏 10 块石头。",
-  "objective": { "type": "break", "target": "minecraft:stone", "count": 10 },
-  "prerequisites": ["questcore:craft_planks"],
-  "reward": { "type": "item", "item": "minecraft:iron_ingot", "count": 2 }
+  "objective": {
+    "type": "break",
+    "target": "minecraft:stone",
+    "count": 10
+  },
+  "prerequisites": [
+    "questcore:craft_planks"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:iron_ingot",
+    "count": 2
+  }
 }"###),
     ("03_craft_pickaxe.json", r###"{
   "id": "questcore:craft_pickaxe",
   "chapter": "第一章 · 新手启程",
   "title": "打造利器",
+  "subtitle": "第三步：打造利器",
+  "short_hint": "用木棍与圆石在工作台合成石镐。",
   "description": "用圆石与木棍在工作台合成 1 把石镐。",
-  "objective": { "type": "craft", "target": "minecraft:stone_pickaxe", "count": 1 },
-  "prerequisites": ["questcore:mine_stone"],
-  "reward": { "type": "xp", "count": 30 }
+  "objective": {
+    "type": "craft",
+    "target": "minecraft:stone_pickaxe",
+    "count": 1
+  },
+  "prerequisites": [
+    "questcore:mine_stone"
+  ],
+  "reward": {
+    "type": "xp",
+    "count": 30
+  }
 }"###),
     ("04_kill_zombie.json", r###"{
   "id": "questcore:kill_zombie",
   "chapter": "第二章 · 猎魔试炼",
   "title": "夜晚试炼",
+  "subtitle": "第四步：夜晚试炼",
+  "short_hint": "夜幕降临后外出迎战，击杀 3 只僵尸。",
   "description": "夜幕降临后外出迎战，击杀 3 只僵尸。",
   "objective": {
     "type": "kill",
@@ -49,6 +84,8 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
   "id": "questcore:kill_skeleton",
   "chapter": "第二章 · 猎魔试炼",
   "title": "百步穿杨",
+  "subtitle": "第五步：百步穿杨",
+  "short_hint": "注意走位躲避箭矢，击杀 3 只骷髅。",
   "description": "注意走位躲避箭矢，击杀 3 只骷髅。",
   "objective": {
     "type": "kill",

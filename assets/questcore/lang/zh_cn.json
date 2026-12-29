@@ -5,5 +5,9 @@
   "questcore.setting.big_text": "大字模式",
   "questcore.setting.big_text.tooltip": "放大 HUD 与任务书界面的文字，方便手机触屏阅读。",
   "questcore.setting.scroll_sensitivity": "滚动灵敏度",
-  "questcore.setting.scroll_sensitivity.tooltip": "调整任务书列表拖动与滚轮翻页的速度（0.5–3.0）。"
+  "questcore.setting.scroll_sensitivity.tooltip": "调整任务书列表拖动与滚轮翻页的速度（0.5–3.0）。",
+  "questcore.key.open_book": "打开任务书",
+  "questcore.keys": "任务书 QuestCore",
+  "questcore.setting.hud_collapsed": "收起追踪 HUD",
+  "questcore.setting.hud_collapsed.tooltip": "把右上角 HUD 收成一条细徽章，只显示任务标题与进度。"
 }

@@ -17,6 +17,25 @@ fn test_catalog() -> QuestCatalog {
 }
 
 #[test]
+fn book_given_flag_roundtrips_and_old_save_defaults_to_false() {
+    let c = crate::quest_def::catalog();
+    let mut st = QuestProgress::default();
+    assert!(!st.book_given, "全新存档 book_given 应为 false（首次进世界要发书）");
+    st.book_given = true;
+    let tag = progress::to_compound(&st, &c);
+    let (back, _w) = progress::from_compound_checked(&tag, &c);
+    assert!(back.book_given, "book_given 应随 NBT 往返");
+    // 旧档（v=1，无 book_given 字段）解码后为 false，不崩
+    let old = mod_api::Compound::from([
+        ("v".into(), mod_api::Tag::Int(1)),
+        ("tracked_id".into(), mod_api::Tag::String("questcore:craft_planks".into())),
+    ]);
+    let (old_st, _w2) = progress::from_compound_checked(&old, &c);
+    assert!(!old_st.book_given, "旧档缺 book_given 应默认 false");
+    assert!(old_st.progress.is_empty());
+}
+
+#[test]
 fn bundled_quests_all_load_clean() {
     let cat = build_catalog(crate::quests_gen::QUEST_SOURCES);
     assert!(cat.errors.is_empty(), "内置示例任务应零错误，实际: {:?}", cat.errors);
