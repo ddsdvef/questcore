@@ -5,6 +5,5 @@
   "questcore.setting.big_text": "Large text mode",
   "questcore.setting.big_text.tooltip": "Enlarge text on the HUD and quest book screen.",
   "questcore.setting.scroll_sensitivity": "Scroll sensitivity",
-  "questcore.setting.scroll_sensitivity.tooltip": "Adjust quest list scroll speed (0.5-3.0).",
-  "questcore.key.open_book": "Open/close quest book"
+  "questcore.setting.scroll_sensitivity.tooltip": "Adjust quest list scroll speed (0.5-3.0)."
 }

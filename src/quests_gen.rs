@@ -29,20 +29,39 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
 }"###),
     ("04_kill_zombie.json", r###"{
   "id": "questcore:kill_zombie",
-  "chapter": "第一章 · 新手启程",
+  "chapter": "第二章 · 猎魔试炼",
   "title": "夜晚试炼",
   "description": "夜幕降临后外出迎战，击杀 3 只僵尸。",
-  "objective": { "type": "kill", "target": "minecraft:zombie", "count": 3 },
-  "prerequisites": ["questcore:mine_stone"],
-  "reward": { "type": "xp", "count": 40 }
+  "objective": {
+    "type": "kill",
+    "target": "minecraft:zombie",
+    "count": 3
+  },
+  "prerequisites": [
+    "questcore:mine_stone"
+  ],
+  "reward": {
+    "type": "xp",
+    "count": 40
+  }
 }"###),
     ("05_kill_skeleton.json", r###"{
   "id": "questcore:kill_skeleton",
-  "chapter": "第一章 · 新手启程",
+  "chapter": "第二章 · 猎魔试炼",
   "title": "百步穿杨",
   "description": "注意走位躲避箭矢，击杀 3 只骷髅。",
-  "objective": { "type": "kill", "target": "minecraft:skeleton", "count": 3 },
-  "prerequisites": ["questcore:kill_zombie"],
-  "reward": { "type": "item", "item": "minecraft:golden_apple", "count": 1 }
+  "objective": {
+    "type": "kill",
+    "target": "minecraft:skeleton",
+    "count": 3
+  },
+  "prerequisites": [
+    "questcore:kill_zombie"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:golden_apple",
+    "count": 1
+  }
 }"###),
 ];

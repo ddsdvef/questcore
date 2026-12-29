@@ -13,13 +13,20 @@ fn holder(uuid: u128) -> Holder {
     Holder::Player(uuid)
 }
 
-pub fn state_get(host: &mut dyn Host, uuid: u128) -> Option<QuestProgress> {
-    crate::PROGRESS_KEY.get()?.get(host, holder(uuid), |v| v.clone()).ok()
+pub fn state_get(host: &mut dyn ServerHost, uuid: u128) -> Option<QuestProgress> {
+    let key = crate::PROGRESS_KEY.get()?;
+    let mut st = key.get(host, holder(uuid), |v| v.clone()).ok()?;
+    // 每次读取都按 prerequisites+completed 做拓扑清洗并刷新下发视图；脏了立即写回并 sync
+    if progress::normalize(&mut st, catalog()) {
+        log::warn!(target: "questcore", "dirty progress healed for player {}: completed={:?} progress={:?} tracked={:?}",
+            uuid, st.completed, st.progress, st.tracked_id);
+        commit_state(host, uuid, st.clone());
+    }
+    Some(st)
 }
 
 /// 只在进度确实变化时调用 `set`（持久化）并 `sync_data`（立即同步客户端），绝不每 tick 写附件。
-pub fn commit_state(host: &mut dyn ServerHost, player: PlayerRef, st: QuestProgress) {
-    let uuid = player.uuid();
+pub fn commit_state(host: &mut dyn ServerHost, uuid: u128, st: QuestProgress) {
     let Some(key) = crate::PROGRESS_KEY.get() else { return };
     if key.set(host, holder(uuid), st).is_ok() {
         let _ = key.sync_data(host, holder(uuid));
@@ -149,7 +156,7 @@ pub fn on_progress_event(
     if !changed {
         return;
     }
-    commit_state(host, player, st.clone());
+    commit_state(host, player.uuid(), st.clone());
 
     for q in &catalog().quests {
         if st.completed.contains(&q.id) && !before_completed.contains(&q.id) {
@@ -168,28 +175,46 @@ pub fn on_block_broken(host: &mut dyn ServerHost, player: PlayerRef, block: Bloc
 }
 
 pub fn on_player_login(host: &mut dyn ServerHost, player: PlayerRef) {
-    // 登录时确保新玩家默认追踪首个可追踪任务，并向客户端同步一次副本
-    if let Some(mut st) = state_get(host, player.uuid()) {
-        let mut changed = false;
-        if st.tracked_id.is_none() && st.progress.is_empty() && st.completed.is_empty() {
-            if let Some(qi) = progress::first_trackable(&st, &catalog().quests) {
-                st.tracked_id = Some(catalog().quests[qi].id.clone());
-                changed = true;
-            }
-        }
-        let before = st.clone();
-        progress::normalize(&mut st, catalog());
-        if changed || st != before {
-            commit_state(host, player, st);
-        } else if let Some(k) = crate::PROGRESS_KEY.get() {
-            let _ = k.sync_data(host, holder(player.uuid()));
-        }
-    }
+    ensure_player_synced(host, player.uuid(), true);
     tell(
         host,
         player,
-        "§b[QuestCore] 任务书已就绪：输入 /quest 或 /qc 或按 K 打开任务书，合成「书+纸」获得任务手册右键打开。",
+        "§b[QuestCore] 任务书已就绪：右键任务手册或输入 /quest 打开，右上角显示追踪进度。",
     );
+}
+
+/// 确保服务端存档已做拓扑清洗、写回（若有脏数据）并 sync 到客户端。
+/// `assign_default_track` 为 true 时（登录），若全新存档无追踪则默认追踪首个可追踪任务。
+pub fn ensure_player_synced(host: &mut dyn ServerHost, uuid: u128, assign_default_track: bool) {
+    let Some(key) = crate::PROGRESS_KEY.get() else { return };
+    let mut st = match key.get(host, holder(uuid), |v| v.clone()) {
+        Ok(v) => v,
+        Err(e) => {
+            log::error!(target: "questcore", "failed to read progress attachment for {}: {:?}; using default", uuid, e);
+            QuestProgress::default()
+        }
+    };
+    let before_core = (st.tracked_id.clone(), st.completed.clone(), st.progress.clone(), st.rewarded.clone());
+    progress::normalize(&mut st, catalog());
+    if assign_default_track && st.tracked_id.is_none() {
+        if let Some(qi) = progress::first_trackable(&st, &catalog().quests) {
+            st.tracked_id = Some(catalog().quests[qi].id.clone());
+            progress::refresh_synced_view(&mut st, catalog());
+        }
+    }
+    let after_core = (st.tracked_id.clone(), st.completed.clone(), st.progress.clone(), st.rewarded.clone());
+    if before_core != after_core {
+        log::warn!(target: "questcore", "progress normalized on load/respawn for {}: tracked {:?} -> {:?}, completed {:?}, progress {:?}",
+            uuid, before_core.0, st.tracked_id, st.completed, st.progress);
+    }
+    // 登录与重生只在边界各执行一次：写回落盘值并强制同步，确保客户端副本与服务端一致
+    if key.set(host, holder(uuid), st).is_ok() {
+        let _ = key.sync_data(host, holder(uuid));
+    }
+}
+
+pub fn on_player_respawned(host: &mut dyn ServerHost, uuid: u128) {
+    ensure_player_synced(host, uuid, false);
 }
 
 // ============================================================================
@@ -204,16 +229,16 @@ pub fn cmd_track(host: &mut dyn ServerHost, player: PlayerRef, raw_id: Option<&s
         .as_deref()
         .and_then(|id| catalog().find(id).map(|qi| catalog().quests[qi].title.as_str()))
         .unwrap_or("无");
-    commit_state(host, player, st);
-    Ok(format!("§b[任务] 正在追踪：{label}"))
+    commit_state(host, player.uuid(), st);
+    Ok(format!("[任务] 正在追踪：{label}"))
 }
 
 pub fn cmd_untrack(host: &mut dyn ServerHost, player: PlayerRef) -> String {
     if let Some(mut st) = state_get(host, player.uuid()) {
         progress::untrack(&mut st);
-        commit_state(host, player, st);
+        commit_state(host, player.uuid(), st);
     }
-    "§e[任务] 已取消追踪（当前没有追踪任务时 HUD 不显示）".to_string()
+    "[任务] 已取消追踪（当前没有追踪任务时 HUD 不显示）".to_string()
 }
 
 pub fn cmd_claim(host: &mut dyn ServerHost, player: PlayerRef, raw_id: &str) -> Result<String, String> {
@@ -239,9 +264,9 @@ pub fn cmd_claim(host: &mut dyn ServerHost, player: PlayerRef, raw_id: &str) -> 
     }
 
     progress::mark_claimed(&mut st, catalog(), qi);
-    commit_state(host, player, st);
+    commit_state(host, player.uuid(), st);
     let _ = player.action_bar(host, Text::literal(format!("§a奖励已到账：{reward_summary}")));
-    Ok(format!("§a[任务] 已领取「{}」奖励：{}", q.title, reward_summary))
+    Ok(format!("[任务] 已领取「{}」奖励：{}", q.title, reward_summary))
 }
 
 pub fn cmd_status(host: &mut dyn ServerHost, player: PlayerRef) -> String {

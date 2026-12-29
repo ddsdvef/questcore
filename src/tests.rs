@@ -21,7 +21,7 @@ fn bundled_quests_all_load_clean() {
     let cat = build_catalog(crate::quests_gen::QUEST_SOURCES);
     assert!(cat.errors.is_empty(), "内置示例任务应零错误，实际: {:?}", cat.errors);
     assert_eq!(cat.quests.len(), 5);
-    assert_eq!(cat.chapters.len(), 1);
+    assert_eq!(cat.chapters.len(), 2);
 }
 
 #[test]
@@ -60,7 +60,7 @@ fn full_chain_progress_track_claim_and_independent_maps() {
     progress::advance(&mut st, &c, ObjType::Break, &stone, 6);
     assert!(st.completed.contains("questcore:t2"));
     progress::advance(&mut st, &c, ObjType::Kill, &skel, 1);
-    assert_eq!(st.progress.get("questcore:t2"), Some(&10));
+    assert_eq!(progress::current_count(&st, &c.quests[1]), 10);
     assert_eq!(st.progress.get("questcore:t4"), Some(&1));
 
     // untrack 后无显式追踪，HUD 不画
@@ -91,6 +91,7 @@ fn real_codec_structs_roundtrip_with_codec_context() {
         ]),
         completed: BTreeSet::from([first_id.clone()]),
         rewarded: BTreeSet::from([first_id.clone()]),
+        ..QuestProgress::default()
     };
     progress::normalize(&mut st, c);
 
@@ -100,4 +101,96 @@ fn real_codec_structs_roundtrip_with_codec_context() {
     assert_eq!(disk_tag, sync_tag);
     assert_eq!((disk_codec.decode)(&disk_tag, &cx).unwrap(), st);
     assert_eq!((sync_codec.decode)(&sync_tag, &cx).unwrap(), st);
+}
+
+
+#[test]
+fn dirty_legacy_save_never_shows_locked_with_progress_or_unlocked_children() {
+    // 1:1 复刻截图旧档脏状态：completed 只有 mine_stone（其前置 craft_planks 未完成），progress 里 mine_stone=10
+    let cat = crate::quest_def::catalog();
+    let dirty_compound = mod_api::Compound::from([
+        ("v".into(), mod_api::Tag::Int(1)),
+        ("tracked_id".into(), mod_api::Tag::String("questcore:craft_pickaxe".into())),
+        ("completed".into(), mod_api::Tag::List(vec![mod_api::Tag::String("questcore:mine_stone".into())])),
+        ("unlocked".into(), mod_api::Tag::List(vec![
+            mod_api::Tag::String("questcore:mine_stone".into()),
+            mod_api::Tag::String("questcore:bogus_task".into()),
+        ])),
+        ("progress".into(), mod_api::Tag::List(vec![
+            mod_api::Tag::compound([
+                ("id", mod_api::Tag::String("questcore:mine_stone".into())),
+                ("n", mod_api::Tag::Int(10)),
+            ]),
+            mod_api::Tag::compound([
+                ("id", mod_api::Tag::String("questcore:kill_zombie".into())),
+                ("n", mod_api::Tag::Int(2)),
+            ]),
+        ])),
+        ("rewarded".into(), mod_api::Tag::List(vec![mod_api::Tag::String("questcore:craft_planks".into())])),
+    ]);
+
+    let (st, warnings) = progress::from_compound_checked(&dirty_compound, cat);
+    assert!(!warnings.is_empty(), "脏 unlocked/progress 应产生 WARN 原因");
+
+    let idx = |id: &str| cat.find(id).unwrap();
+    // 矛盾 completed(mine_stone) 被回退 -> mine_stone 未解锁且进度归 0
+    let qi_stone = idx("questcore:mine_stone");
+    assert_eq!(progress::status_of(&st, &cat.quests, qi_stone), QuestStatus::Locked);
+    assert_eq!(progress::current_count(&st, &cat.quests[qi_stone]), 0);
+
+    // 子任务 craft_pickaxe / kill_zombie 前置未完成 -> 只能未解锁、进度 0
+    for id in ["questcore:craft_pickaxe", "questcore:kill_zombie"] {
+        let qi = idx(id);
+        assert_eq!(progress::status_of(&st, &cat.quests, qi), QuestStatus::Locked);
+        assert_eq!(progress::current_count(&st, &cat.quests[qi]), 0);
+    }
+    // 假的 rewarded 被清掉；craft_planks 无前置仍正常进行中
+    let qi_planks = idx("questcore:craft_planks");
+    assert_eq!(progress::status_of(&st, &cat.quests, qi_planks), QuestStatus::InProgress);
+    // tracked_id 原指向未解锁的 craft_pickaxe -> 自动改选首个可追踪 craft_planks
+    assert_eq!(st.tracked_id.as_deref(), Some("questcore:craft_planks"));
+
+    // 任何状态下都不允许出现「非 InProgress/Completed 却 progress>0」
+    for (qi, q) in cat.quests.iter().enumerate() {
+        let status = progress::status_of(&st, &cat.quests, qi);
+        let cur = progress::current_count(&st, q);
+        if status == QuestStatus::Locked {
+            assert_eq!(cur, 0);
+        }
+    }
+}
+
+#[test]
+fn normalize_is_idempotent_and_relog_death_preserve() {
+    let c = test_catalog();
+    let mut st = QuestProgress {
+        tracked_id: Some("questcore:t3".into()),
+        progress: BTreeMap::from([
+            ("questcore:t2".into(), 10),
+            ("questcore:t3".into(), 2),
+        ]),
+        completed: BTreeSet::from(["questcore:t2".into()]), // t2 的前置 t1 没完成 -> 脏
+        rewarded: BTreeSet::from(["questcore:t3".into()]),
+        ..QuestProgress::default()
+    };
+    assert!(progress::normalize(&mut st, &c));
+    assert!(!progress::normalize(&mut st, &c));
+    assert!(st.completed.is_empty());
+    assert!(st.rewarded.is_empty());
+    assert_eq!(st.tracked_id.as_deref(), Some("questcore:t1"));
+
+    // 正常做任务后：退出重进 NBT 往返 + 死亡 copy_on_death 均保持
+    progress::advance(&mut st, &c, ObjType::Craft, &BTreeSet::from(["minecraft:oak_planks".into(), "#minecraft:planks".into()]), 8);
+    progress::advance(&mut st, &c, ObjType::Break, &BTreeSet::from(["minecraft:stone".into()]), 4);
+    progress::mark_claimed(&mut st, &c, 0); // 已领 t1
+
+    let relog = progress::from_compound_checked(&progress::to_compound(&st, &c), &c).0;
+    assert_eq!(relog, st);
+    assert!(relog.completed.contains("questcore:t1"));
+    assert!(relog.rewarded.contains("questcore:t1"));
+    assert_eq!(progress::current_count(&relog, &c.quests[1]), 4);
+
+    let respawn = progress::from_compound_checked(&progress::to_compound(&relog, &c), &c).0;
+    assert_eq!(respawn, relog);
+    assert!(progress::can_claim(&mut { let mut s = respawn.clone(); s }, &c, "questcore:t1").is_err(), "死后不能重复领 t1");
 }

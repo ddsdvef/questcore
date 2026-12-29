@@ -16,6 +16,7 @@ mod ui;
 #[cfg(test)]
 mod tests;
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -38,6 +39,7 @@ pub(crate) fn setting_bool(cell: &OnceLock<SettingKey>, host: &dyn Host, default
 }
 
 // 客户端命令队列：所有交互产生的服务端指令统一在 client_tick_pre(&mut dyn ClientHost) 发送
+static PENDING_CMDS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 static CLOSE_REQUESTED: AtomicBool = AtomicBool::new(false);
 pub(crate) static CLIENT_TICK: AtomicU32 = AtomicU32::new(0);
 
@@ -47,6 +49,20 @@ static CLIENT_GREETED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn request_close() {
     CLOSE_REQUESTED.store(true, Ordering::Relaxed);
+}
+
+pub(crate) fn queue_cmd(cmd: impl Into<String>) {
+    if let Ok(mut q) = PENDING_CMDS.lock() {
+        if q.len() < 32 {
+            q.push_back(cmd.into());
+        }
+    }
+}
+
+pub(crate) fn setting_f64(cell: &OnceLock<SettingKey>, host: &dyn Host, default: f64) -> f64 {
+    cell.get()
+        .and_then(|k| host.setting_f64(*k).ok())
+        .unwrap_or(default)
 }
 
 pub(crate) fn ui_state_snapshot() -> Option<QuestProgress> {
@@ -62,6 +78,19 @@ fn drain_client_queues(host: &mut dyn ClientHost) {
     if CLOSE_REQUESTED.swap(false, Ordering::Relaxed) {
         host.mod_screen_close(SCREEN_ID);
     }
+    let batch: Vec<String> = PENDING_CMDS
+        .lock()
+        .ok()
+        .map(|mut q| {
+            let n = q.len().min(4);
+            q.drain(..n).collect()
+        })
+        .unwrap_or_default();
+    if !batch.is_empty() && host.local_player().is_some() {
+        for cmd in batch {
+            let _ = host.send_chat(&cmd);
+        }
+    }
     if host.local_player().is_none() {
         if let Ok(mut g) = CLIENT_PROGRESS.lock() {
             *g = None;
@@ -76,13 +105,12 @@ fn drain_client_queues(host: &mut dyn ClientHost) {
     }
 }
 
-fn open_or_close_book(host: &mut dyn ClientHost) {
+pub(crate) fn open_quest_screen(host: &mut dyn ClientHost) {
     if host.local_player().is_none() {
         return;
     }
-    if host.mod_screen() == Some(SCREEN_ID) {
-        host.mod_screen_close(SCREEN_ID);
-    } else {
+    if host.mod_screen() != Some(SCREEN_ID) {
+        ui::clear_transient_on_open();
         let _ = host.mod_screen_open(SCREEN_ID);
     }
 }
@@ -94,12 +122,34 @@ impl ItemPart for QuestBookPart {
     fn use_item(&self, host: HostSide<'_>, _event: &mut UseItemEvent<'_>) -> Option<InteractionResult> {
         if let HostSide::Client(chost) = host {
             if chost.mod_screen() != Some(SCREEN_ID) {
-                chost.mod_screen_open(SCREEN_ID);
+                open_quest_screen(chost);
                 return Some(InteractionResult::Success);
             }
         }
         None
     }
+}
+
+
+fn walk_text(t: &Text, out: &mut String) {
+    match &t.content {
+        mod_api::text::TextContent::Literal(s) => out.push_str(s),
+        mod_api::text::TextContent::Translatable { fallback, .. } => {
+            if let Some(fb) = fallback {
+                out.push_str(fb);
+            }
+        }
+        _ => {}
+    }
+    for child in &t.children {
+        walk_text(child, out);
+    }
+}
+
+fn plain_text(t: &Text) -> String {
+    let mut out = String::new();
+    walk_text(t, &mut out);
+    out
 }
 
 #[derive(Default)]
@@ -187,6 +237,10 @@ impl Hooks for QuestCoreMod {
         }
     }
 
+    fn player_respawned(&self, host: &mut dyn ServerHost, event: &mut PlayerRespawnedEvent<'_>) {
+        server::on_player_respawned(host, event.player);
+    }
+
     fn item_crafted(&self, host: &mut dyn ServerHost, event: &mut ItemCraftedEvent<'_>) {
         let count = event.stack.count().max(1);
         server::on_item_event(host, event.player, ObjType::Craft, event.stack.item(), count);
@@ -213,13 +267,7 @@ impl Hooks for QuestCoreMod {
         drain_client_queues(host);
 
         if host.local_player().is_some() && !CLIENT_GREETED.swap(true, Ordering::Relaxed) {
-            let _ = host.chat_line(Text::literal("§b[QuestCore] 输入 /quest 或按 K 打开任务书，右上角显示追踪进度。"));
-        }
-    }
-
-    fn input_key(&self, host: &mut dyn ClientHost, event: &mut InputKeyEvent<'_>) {
-        if event.action == KeyAction::Press && event.key == "key.keyboard.k" {
-            open_or_close_book(host);
+            let _ = host.chat_line(Text::literal("§b[QuestCore] 右键任务手册或输入 /quest 打开任务书，右上角显示追踪进度。"));
         }
     }
 
@@ -248,10 +296,102 @@ impl Hooks for QuestCoreMod {
         if host.mod_screen() != Some(SCREEN_ID) && event.screen.mod_screen != Some(SCREEN_ID) {
             return Flow::Continue;
         }
-        if event.key == "key.keyboard.escape" || (event.key == "key.keyboard.k" && !event.repeat) {
+        if event.key == "key.keyboard.escape" {
             request_close();
             return Flow::Cancel;
         }
         Flow::Continue
     }
+
+    fn screen_mouse_button_pressed_pre(
+        &self,
+        host: &mut dyn ClientHost,
+        event: &mut ScreenMouseButtonPressedPreEvent<'_>,
+    ) -> Flow {
+        if host.mod_screen() != Some(SCREEN_ID) && event.screen.mod_screen != Some(SCREEN_ID) {
+            return Flow::Continue;
+        }
+        if event.button != 0 {
+            return Flow::Continue;
+        }
+        let big = setting_bool(&SET_BIG_TEXT, host, false);
+        if let Ok(mut st) = ui::ui_state().lock() {
+            st.on_press(quest_def::catalog(), big, event.screen.mouse);
+        }
+        Flow::Cancel
+    }
+
+    fn screen_mouse_dragged_pre(
+        &self,
+        host: &mut dyn ClientHost,
+        event: &mut ScreenMouseDraggedPreEvent<'_>,
+    ) -> Flow {
+        if host.mod_screen() != Some(SCREEN_ID) && event.screen.mod_screen != Some(SCREEN_ID) {
+            return Flow::Continue;
+        }
+        if event.button != 0 {
+            return Flow::Continue;
+        }
+        let big = setting_bool(&SET_BIG_TEXT, host, false);
+        let sens = setting_f64(&SET_SCROLL_SENSITIVITY, host, 1.0).clamp(0.1, 8.0) as f32;
+        if let Ok(mut st) = ui::ui_state().lock() {
+            st.on_drag(quest_def::catalog(), big, event.screen.mouse, event.delta, sens);
+        }
+        Flow::Cancel
+    }
+
+    fn screen_mouse_scrolled_pre(
+        &self,
+        host: &mut dyn ClientHost,
+        event: &mut ScreenMouseScrolledPreEvent<'_>,
+    ) -> Flow {
+        if host.mod_screen() != Some(SCREEN_ID) && event.screen.mod_screen != Some(SCREEN_ID) {
+            return Flow::Continue;
+        }
+        let big = setting_bool(&SET_BIG_TEXT, host, false);
+        let sens = setting_f64(&SET_SCROLL_SENSITIVITY, host, 1.0).clamp(0.1, 8.0) as f32;
+        if let Ok(mut st) = ui::ui_state().lock() {
+            st.on_scroll(quest_def::catalog(), big, event.screen.mouse, event.scroll, sens);
+        }
+        Flow::Cancel
+    }
+
+    fn screen_mouse_button_released_pre(
+        &self,
+        host: &mut dyn ClientHost,
+        event: &mut ScreenMouseButtonReleasedPreEvent<'_>,
+    ) -> Flow {
+        if host.mod_screen() != Some(SCREEN_ID) && event.screen.mod_screen != Some(SCREEN_ID) {
+            return Flow::Continue;
+        }
+        if event.button != 0 {
+            return Flow::Continue;
+        }
+        let big = setting_bool(&SET_BIG_TEXT, host, false);
+        let now = CLIENT_TICK.load(Ordering::Relaxed);
+        let eff = if let Ok(mut st) = ui::ui_state().lock() {
+            st.on_release(quest_def::catalog(), big, event.screen.mouse, now).1
+        } else {
+            None
+        };
+        match eff {
+            Some(ui::UiEffect::RequestClose) => request_close(),
+            Some(ui::UiEffect::RawCommand(cmd)) => queue_cmd(cmd),
+            None => {}
+        }
+        Flow::Cancel
+    }
+
+    fn client_chat_received(
+        &self,
+        _host: &mut dyn ClientHost,
+        event: &mut ClientChatReceivedEvent<'_>,
+    ) -> Flow {
+        let plain = plain_text(event.message);
+        if plain.contains("[任务]") {
+            ui::show_server_banner(&plain, CLIENT_TICK.load(Ordering::Relaxed));
+        }
+        Flow::Continue
+    }
+
 }

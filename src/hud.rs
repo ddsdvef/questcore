@@ -4,7 +4,7 @@
 
 use mod_api::{ClientHost, DrawContext, HudMode};
 
-use crate::progress::{QuestProgress, QuestStatus, current_count, status_of};
+use crate::progress::{QuestProgress, QuestStatus, status_from_code};
 use crate::quest_def::{Quest, catalog};
 
 const COL_BG: u32 = 0xA0101014;       // 半透明黑底
@@ -65,8 +65,11 @@ pub fn draw_hud(host: &dyn ClientHost, raw_draw: &mut dyn DrawContext, st: &Ques
     draw_hud_body(raw_draw, r, scale, q, st, qi);
 }
 
-pub fn draw_hud_body(d: &mut dyn DrawContext, r: [f32; 4], s: f32, q: &Quest, st: &QuestProgress, qi: usize) {
-    let status = status_of(st, &catalog().quests, qi);
+pub fn draw_hud_body(d: &mut dyn DrawContext, r: [f32; 4], s: f32, q: &Quest, st: &QuestProgress, _qi: usize) {
+    // 客户端只读服务端下发的同步快照（0=未解锁 1=进行中 2=可领取 3=已完成），
+    // 不在客户端做 prerequisites/进度判定，避免与服务端结论不一致。
+    let (code, cur) = st.synced_view.get(&q.id).copied().unwrap_or((0, 0));
+    let status = status_from_code(code);
     d.fill(r, COL_BG);
     let bar_col = if status == QuestStatus::ReadyToClaim { COL_GOLD } else { COL_ACCENT };
     d.fill([r[0], r[1], 2.0 * s, r[3]], bar_col);
@@ -77,7 +80,6 @@ pub fn draw_hud_body(d: &mut dyn DrawContext, r: [f32; 4], s: f32, q: &Quest, st
     let title = fit_text(d, &format!("✦ {}", q.title), max_w, s);
     d.text_scaled(&title, [text_x, r[1] + 4.0 * s], s, COL_WHITE, true);
 
-    let cur = current_count(st, q);
     let (prog_line, prog_col) = match status {
         QuestStatus::ReadyToClaim => ("可领取奖励！".to_string(), COL_GOLD),
         QuestStatus::Completed => (format!("{cur} / {} (已完成)", q.objective.count), COL_GRAY),

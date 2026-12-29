@@ -24,7 +24,9 @@ fn arg_str(inv: &CommandInvocation, name: &str) -> Option<String> {
 }
 
 fn err_text(msg: impl Into<String>) -> Box<Text> {
-    Box::new(Text::literal(msg.into()))
+    let m = msg.into();
+    let full = if m.contains("[任务]") || m.contains("[QuestCore]") { m } else { format!("[任务] {m}") };
+    Box::new(Text::literal(full))
 }
 
 pub fn run_server_cmd(
@@ -98,9 +100,8 @@ fn open_screen_client(host: &mut dyn ClientHost, _inv: &CommandInvocation) -> Op
     if host.local_player().is_none() {
         return None;
     }
-    if host.mod_screen() != Some(crate::SCREEN_ID) {
-        host.mod_screen_open(crate::SCREEN_ID);
-    }
-    // 打开屏幕的同时发一条轻量 `/quest status` 不需要——服务端附件会自动同步，这里只开屏。
+    // 与任务手册同一入口：清理上一次的点击候选与回执横幅，并同步目录默认值。
+    // 附件由服务端同步广播，客户端开屏时只读快照，不额外发命令。
+    crate::open_quest_screen(host);
     Some(1)
 }
