@@ -66,6 +66,12 @@ jobs:
           rustc -V
           cargo -V
 
+      - name: 安装 Linux 链接系统依赖（libudev / ALSA）
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libudev-dev libasound2-dev
+
       # ---- 缓存：cargo-sunrise-mod（发布页预编译二进制，几 MB）----
       - name: 缓存 cargo-sunrise-mod
         id: csm
