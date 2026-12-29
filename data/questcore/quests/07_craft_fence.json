@@ -1,0 +1,21 @@
+{
+  "id": "questcore:craft_fence",
+  "chapter": "第一章 · 新手启程",
+  "title": "围栏小院",
+  "subtitle": "支线：围栏小院",
+  "short_hint": "用木棍和木板合成 4 段橡木围栏。",
+  "description": "用木板与木棍在工作台合成 4 段橡木围栏，给营地围一圈。",
+  "icon": "minecraft:oak_fence",
+  "objective": {
+    "type": "craft",
+    "target": "minecraft:oak_fence",
+    "count": 4
+  },
+  "prerequisites": [
+    "questcore:gather_log"
+  ],
+  "reward": {
+    "type": "xp",
+    "count": 15
+  }
+}

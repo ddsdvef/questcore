@@ -5,6 +5,7 @@
   "subtitle": "第一步：木工入门",
   "short_hint": "砍树得原木，在背包合成格把原木做成木板。",
   "description": "把砍下的原木放进合成格，合成 8 块任意木板。",
+  "icon": "minecraft:oak_planks",
   "objective": {
     "type": "craft",
     "target": "#minecraft:planks",

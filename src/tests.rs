@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use mod_api::{AttachmentCodec, AttachmentSyncCodec, CodecContext};
 
 use crate::progress::{self, QuestProgress, QuestStatus};
-use crate::quest_def::{ObjType, QuestCatalog, build_catalog};
+use crate::quest_def::{ObjType, QuestCatalog, Reward, build_catalog, quest_icon_id};
 
 fn test_catalog() -> QuestCatalog {
     build_catalog(&[
@@ -38,9 +38,68 @@ fn book_given_flag_roundtrips_and_old_save_defaults_to_false() {
 #[test]
 fn bundled_quests_all_load_clean() {
     let cat = build_catalog(crate::quests_gen::QUEST_SOURCES);
-    assert!(cat.errors.is_empty(), "内置示例任务应零错误，实际: {:?}", cat.errors);
-    assert_eq!(cat.quests.len(), 5);
-    assert_eq!(cat.chapters.len(), 2);
+    assert!(cat.errors.is_empty(), "内置任务应零错误，实际: {:?}", cat.errors);
+    assert!(cat.quests.len() >= 18, "至少 3 章，实际 {} 任务", cat.quests.len());
+    assert!(cat.chapters.len() >= 2 && cat.chapters.len() <= 3, "应为 2~3 章，实际 {}", cat.chapters.len());
+    // 每章 5~8 个任务
+    for (ci, ch) in cat.chapters.iter().enumerate() {
+        let n = cat.quests.iter().filter(|q| &q.chapter == ch).count();
+        assert!(n >= 5 && n <= 8, "章节 {ci}「{ch}」任务数应在 5~8，实际 {n}");
+    }
+}
+
+#[test]
+fn bundled_quests_have_branches_merges_and_full_metadata() {
+    let cat = build_catalog(crate::quests_gen::QUEST_SOURCES);
+    // 并行分支：至少一个任务拥有 >=2 个直接子任务
+    let mut branch_parent = false;
+    for q in &cat.quests {
+        let children = cat.quests.iter().filter(|c| c.prerequisites.contains(&q.id)).count();
+        if children >= 2 {
+            branch_parent = true;
+        }
+    }
+    assert!(branch_parent, "应存在并行分支（某个前置有多个后续）");
+    // 汇聚：至少两个任务有 >=2 个前置
+    let merges = cat.quests.iter().filter(|q| q.prerequisites.len() >= 2).count();
+    assert!(merges >= 2, "应存在多前置汇聚节点，实际 {merges}");
+    for q in &cat.quests {
+        assert!(!q.subttitle.is_empty(), "{} 缺 subtitle", q.id);
+        assert!(!q.short_hint.is_empty(), "{} 缺 short_hint", q.id);
+        assert!(!q.icon.is_empty(), "{} 缺 icon", q.id);
+        assert!(!q.description.is_empty(), "{} 缺 description", q.id);
+        assert!(q.icon.contains(':'), "{} icon 应为完整物品 id", q.id);
+        assert_eq!(quest_icon_id(q), q.icon, "显式 icon 应优先于目标推导");
+    }
+    let has_item = cat.quests.iter().any(|q| matches!(q.reward, Reward::Item { .. }));
+    let has_xp = cat.quests.iter().any(|q| matches!(q.reward, Reward::Xp { .. }));
+    assert!(has_item && has_xp, "奖励应同时含 item 与 xp");
+}
+
+#[test]
+fn quest_book_item_resources_exist_and_are_valid() {
+    use std::path::Path;
+    use std::fs;
+    let items = Path::new("assets/questcore/items/quest_book.json");
+    let model = Path::new("assets/questcore/models/item/quest_book.json");
+    let png = Path::new("assets/questcore/textures/item/quest_book.png");
+    assert!(items.exists(), "缺少物品定义 assets/questcore/items/quest_book.json");
+    assert!(model.exists(), "缺少物品模型 assets/questcore/models/item/quest_book.json");
+    assert!(png.exists(), "缺少贴图 assets/questcore/textures/item/quest_book.png");
+    let it = fs::read_to_string(&items).unwrap_or_default();
+    assert!(it.contains("minecraft:model"), "物品定义应为 minecraft:model 节点：{it}");
+    assert!(it.contains("questcore:item/quest_book"), "物品定义应指向 questcore:item/quest_book");
+    let md = fs::read_to_string(&model).unwrap_or_default();
+    assert!(md.contains("minecraft:item/generated"), "模型 parent 应为 minecraft:item/generated");
+    assert!(md.contains("questcore:item/quest_book"), "模型 layer0 应指向 questcore:item/quest_book");
+    let bytes = fs::read(&png).unwrap_or_default();
+    assert!(bytes.len() > 60, "PNG 贴图不得为空");
+    assert_eq!(&bytes[..8], &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a], "PNG 签名不对");
+    assert_eq!(u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]), 16, "贴图宽应为 16");
+    assert_eq!(bytes[24], 8, "位深应为 8");
+    assert_eq!(bytes[25], 6, "颜色型应为 RGBA(6)");
+    assert!(Path::new("assets/questcore/lang/zh_cn.json").exists(), "缺少中文语言文件");
+    assert!(Path::new("assets/questcore/lang/en_us.json").exists(), "缺少英文语言文件");
 }
 
 #[test]

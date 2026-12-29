@@ -1,0 +1,21 @@
+{
+  "id": "questcore:craft_sword",
+  "chapter": "第一章 · 新手启程",
+  "title": "护身兵刃",
+  "subtitle": "并行：护身兵刃",
+  "short_hint": "再合一把石剑，夜晚才有底气出门。",
+  "description": "用圆石与木棍在工作台合成 1 把石剑，为第二章的猎魔试炼做准备。",
+  "icon": "minecraft:stone_sword",
+  "objective": {
+    "type": "craft",
+    "target": "minecraft:stone_sword",
+    "count": 1
+  },
+  "prerequisites": [
+    "questcore:mine_stone"
+  ],
+  "reward": {
+    "type": "xp",
+    "count": 20
+  }
+}

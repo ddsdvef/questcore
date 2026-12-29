@@ -1,0 +1,22 @@
+{
+  "id": "questcore:hunt_sheep",
+  "chapter": "第二章 · 猎魔试炼",
+  "title": "羊毛储备",
+  "subtitle": "支线：羊毛储备",
+  "short_hint": "顺手击杀 3 只羊，取 4 块白色羊毛。",
+  "description": "夜里需要床。顺手击杀 3 只羊，攒下 4 块白色羊毛做床。",
+  "icon": "minecraft:white_wool",
+  "objective": {
+    "type": "kill",
+    "target": "minecraft:sheep",
+    "count": 3
+  },
+  "prerequisites": [
+    "questcore:kill_zombie"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:white_wool",
+    "count": 4
+  }
+}

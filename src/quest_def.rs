@@ -66,6 +66,8 @@ pub struct Quest {
     pub description: String,
     /// 可选 HUD 简短提示（1~2 行内自动换行）；空缺时回退 `description`。
     pub short_hint: String,
+    /// 可选图标物品 id（如 `minecraft:iron_sword`）；空缺时按目标推导（`objective_item_id`）。
+    pub icon: String,
     pub objective: Objective,
     pub prerequisites: Vec<String>,
     pub reward: Reward,
@@ -96,11 +98,42 @@ pub fn label_of_target(target: &str) -> String {
         "oak_planks" => "木板".to_string(),
         "oak_log" => "原木".to_string(),
         "stone_pickaxe" => "石镐".to_string(),
+        "iron_pickaxe" => "铁镐".to_string(),
+        "diamond_pickaxe" => "钻石镐".to_string(),
+        "iron_sword" => "铁剑".to_string(),
+        "diamond_sword" => "钻石剑".to_string(),
+        "diamond_axe" => "钻石斧".to_string(),
+        "stick" => "木棍".to_string(),
+        "coal" => "煤炭".to_string(),
+        "dirt" => "泥土".to_string(),
+        "paper" => "纸".to_string(),
+        "book" => "书".to_string(),
+        "bread" => "面包".to_string(),
+        "apple" => "苹果".to_string(),
+        "rotten_flesh" => "腐肉".to_string(),
+        "bone" => "骨头".to_string(),
+        "arrow" => "箭".to_string(),
+        "iron_ore" => "铁矿石".to_string(),
+        "diamond_ore" => "钻石矿石".to_string(),
+        "diamond" => "钻石".to_string(),
+        "emerald" => "绿宝石".to_string(),
+        "iron_ingot" => "铁锭".to_string(),
+        "gold_ingot" => "金锭".to_string(),
+        "golden_apple" => "金苹果".to_string(),
+        "torch" => "火把".to_string(),
         "zombie" => "僵尸".to_string(),
         "skeleton" => "骷髅".to_string(),
-        "torch" => "火把".to_string(),
-        "iron_ingot" => "铁锭".to_string(),
-        "golden_apple" => "金苹果".to_string(),
+        "cow" => "牛".to_string(),
+        "pig" => "猪".to_string(),
+        "sheep" => "羊".to_string(),
+        "wolf" => "狼".to_string(),
+        "spider" => "蜘蛛".to_string(),
+        "creeper" => "苦力怕".to_string(),
+        "drowned" => "溺尸".to_string(),
+        "glider" => "幻翼".to_string(),
+        "experience_bottle" => "附魔之瓶".to_string(),
+        "enchanted_book" => "附魔书".to_string(),
+        "iron_chestplate" => "铁胸甲".to_string(),
         _ => tail.to_string(),
     }
 }
@@ -123,6 +156,15 @@ pub fn objective_item_id(target: &str) -> Option<String> {
         };
     }
     Some(first.to_string())
+}
+
+/// 某任务用于展示的图标物品 id：优先 JSON 显式 `icon`，否则由目标推导。
+/// 实体目标（kill）没有对应物品，必须由 JSON 的 `icon` 提供；都没有返回空串。
+pub fn quest_icon_id(q: &Quest) -> String {
+    if !q.icon.is_empty() {
+        return q.icon.clone();
+    }
+    objective_item_id(&q.objective.target).unwrap_or_default()
 }
 
 /// HUD 第二行：`击杀：僵尸 0/5` / `合成：木板 0/8`。
@@ -216,6 +258,12 @@ pub fn parse_quest_value(v: &Value) -> Result<Quest, String> {
         .map(str::trim)
         .unwrap_or("")
         .to_string();
+    let icon = v
+        .get("icon")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_ascii_lowercase();
 
     let obj = v.get("objective").ok_or("缺少 objective 对象")?;
     let kind_str = obj.get("type").and_then(Value::as_str).ok_or("objective 缺少 type")?;
@@ -281,7 +329,7 @@ pub fn parse_quest_value(v: &Value) -> Result<Quest, String> {
         other => return Err(format!("不支持的 reward.type '{other}'（支持 item/xp）")),
     };
 
-    Ok(Quest { id, chapter, title, subttitle, description, short_hint, objective, prerequisites, reward })
+    Ok(Quest { id, chapter, title, subttitle, description, short_hint, icon, objective, prerequisites, reward })
 }
 
 #[derive(Clone, Debug, Default)]

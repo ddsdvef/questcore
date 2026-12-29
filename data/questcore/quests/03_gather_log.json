@@ -1,0 +1,22 @@
+{
+  "id": "questcore:gather_log",
+  "chapter": "第一章 · 新手启程",
+  "title": "伐木伐木",
+  "subtitle": "支线：木材储备",
+  "short_hint": "找棵树，砍 6 块原木备用。",
+  "description": "木材总是不够用。砍下 6 块原木（任意树种），为后面的建材与工具做准备。",
+  "icon": "minecraft:oak_log",
+  "objective": {
+    "type": "break",
+    "target": "#minecraft:logs",
+    "count": 6
+  },
+  "prerequisites": [
+    "questcore:craft_planks"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:apple",
+    "count": 4
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "id": "questcore:craft_bow",
+  "chapter": "第二章 · 猎魔试炼",
+  "title": "自制猎弓",
+  "subtitle": "支线：自制猎弓",
+  "short_hint": "用木棍和线合成 1 把弓。",
+  "description": "用 3 根木棍和 3 股线在工作台合成 1 把弓，远程输出更安全。",
+  "icon": "minecraft:bow",
+  "objective": {
+    "type": "craft",
+    "target": "minecraft:bow",
+    "count": 1
+  },
+  "prerequisites": [
+    "questcore:kill_skeleton"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:arrow",
+    "count": 16
+  }
+}

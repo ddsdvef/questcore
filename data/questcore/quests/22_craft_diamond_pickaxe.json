@@ -1,0 +1,21 @@
+{
+  "id": "questcore:craft_diamond_pickaxe",
+  "chapter": "第三章 · 地下探险",
+  "title": "钻石镐头",
+  "subtitle": "并行：钻石镐头",
+  "short_hint": "用钻石与木棍合成 1 把钻石镐。",
+  "description": "用 3 颗钻石和 2 根木棍在工作台合成 1 把钻石镐，才能开采黑曜石。",
+  "icon": "minecraft:diamond_pickaxe",
+  "objective": {
+    "type": "craft",
+    "target": "minecraft:diamond_pickaxe",
+    "count": 1
+  },
+  "prerequisites": [
+    "questcore:mine_diamond"
+  ],
+  "reward": {
+    "type": "xp",
+    "count": 80
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "id": "questcore:build_table",
+  "chapter": "第一章 · 新手启程",
+  "title": "安家立业",
+  "subtitle": "并行：工作台",
+  "short_hint": "把 4 块木板摆进合成格，做一个工作台。",
+  "description": "用木板合成 1 个工作台，方便后续反复合成工具与建材。",
+  "icon": "minecraft:crafting_table",
+  "objective": {
+    "type": "craft",
+    "target": "minecraft:crafting_table",
+    "count": 1
+  },
+  "prerequisites": [
+    "questcore:gather_log"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:iron_ingot",
+    "count": 2
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "id": "questcore:ready_kit",
+  "chapter": "第一章 · 新手启程",
+  "title": "整装待发",
+  "subtitle": "汇流：整装待发",
+  "short_hint": "镐、剑、工作台齐备后再去挖 5 块煤矿。",
+  "description": "装备齐了。往下挖，破坏 5 块煤矿石，为夜间照明与熔炼备料。",
+  "icon": "minecraft:coal",
+  "objective": {
+    "type": "break",
+    "target": "minecraft:coal_ore",
+    "count": 5
+  },
+  "prerequisites": [
+    "questcore:craft_pickaxe",
+    "questcore:craft_sword",
+    "questcore:build_table"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:iron_pickaxe",
+    "count": 1
+  }
+}

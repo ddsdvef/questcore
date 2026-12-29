@@ -1,0 +1,22 @@
+{
+  "id": "questcore:mine_diamond",
+  "chapter": "第三章 · 地下探险",
+  "title": "闪耀深岩",
+  "subtitle": "第八步：闪耀深岩",
+  "short_hint": "带着铁镐，破坏 3 块钻石矿石。",
+  "description": "带着铁镐到更深处，破坏 3 块钻石矿石。",
+  "icon": "minecraft:diamond_ore",
+  "objective": {
+    "type": "break",
+    "target": "minecraft:diamond_ore",
+    "count": 3
+  },
+  "prerequisites": [
+    "questcore:craft_iron_pickaxe"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:diamond",
+    "count": 2
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "id": "questcore:dig_gravel",
+  "chapter": "第三章 · 地下探险",
+  "title": "沙砾淘金",
+  "subtitle": "支线：沙砾淘金",
+  "short_hint": "挖 8 块沙砾，看看能筛出多少燧石。",
+  "description": "地下矿道里常见沙砾堆。破坏 8 块沙砾，收集燧石。",
+  "icon": "minecraft:flint",
+  "objective": {
+    "type": "break",
+    "target": "minecraft:gravel",
+    "count": 8
+  },
+  "prerequisites": [
+    "questcore:mine_iron"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:flint",
+    "count": 4
+  }
+}

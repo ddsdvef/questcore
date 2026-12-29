@@ -2,12 +2,12 @@
 //! 坐标单位全程使用 GUI 像素（`DrawContext` 文档约定 logical GUI pixels）。
 //! 大字模式开启时整体缩放 1.22 倍，所有坐标与字号统一乘 `s`，不引入二次缩放错位。
 //!
-//! 布局约定（按用户实机截图改造）：
-//! - 面板固定在右上角安全区，y 从 40 起（避开原生 Back 按钮约 `sw-53, 3, 50, 36`），
-//!   宽度 172*s，右缘距屏右 8（也不超过 Back 左侧），永不再压住 Back。
+//! 布局约定（按用户要求恢复原先右上角紧凑位置）：
+//! - 面板固定在屏幕右上角，y 从 `HUD_TOP_Y`（6）起，**不**为避让原生 Back 按钮或 K 键而下移/偏移：
+//!   K 键位置由玩家自行在按键设置里调整；HUD 保持原先紧凑位置（右缘距屏右 8）。
 //! - 第一行：`✦ {headline}`（阶段标题，无 subtitle 回退 title）；
 //! - 第二行：`{目标中文}：{cur}/{count}`（服务端同步进度）；
-//! - 第三行：`short_hint`（无则 description），按像素宽度自动换行最多 2 行，绝不溢出面板。
+//! - 第三行：`short_hint`（无则 description），按像素宽度自动换行最多 2 行，绝不溢出面板；
 //! - 折叠态（设置 `hud_collapsed`，在任务书底栏切换）：画一条细徽章，只有标题与进度。
 //! - `hud_shown` / `big_text` 设置继续生效；客户端只读 `synced_view`，不本地推断状态。
 
@@ -16,14 +16,16 @@ use mod_api::{ClientHost, DrawContext, HudMode};
 use crate::progress::{QuestProgress, QuestStatus, status_from_code};
 use crate::quest_def::{Quest, catalog, headline, objective_line};
 
-const COL_BG: u32 = 0xA0101014;       // 半透明黑底
-const COL_ACCENT: u32 = 0xFFE0B84C;    // 左侧金色竖条
-const COL_WHITE: u32 = 0xFFFFFFFF;     // 标题白
-const COL_GRAY: u32 = 0xFFC8C8C8;      // 进度/描述灰
-const COL_GOLD: u32 = 0xFFFFD866;      // 可领奖提示
+const COL_BG: u32 = 0xA0101014; // 半透明黑底
+const COL_ACCENT: u32 = 0xFFE0B84C; // 左侧金色竖条
+const COL_WHITE: u32 = 0xFFFFFFFF; // 标题白
+const COL_GRAY: u32 = 0xFFC8C8C8; // 进度/描述灰
+const COL_GOLD: u32 = 0xFFFFD866; // 可领奖提示
 
-/// 顶部安全线：原生 H/Back 区域底缘（约 y=39）。
-pub const TOP_SAFE_Y: f32 = 40.0;
+/// 右上角紧凑起始 y（恢复原先位置，不避让 K 键/Back）。
+pub const HUD_TOP_Y: f32 = 6.0;
+/// 面板右缘距屏幕右边的间距。
+pub const HUD_RIGHT_MARGIN: f32 = 8.0;
 
 /// 面板宽度（未缩放）与行高。
 pub const HUD_W: f32 = 172.0;
@@ -101,22 +103,22 @@ pub fn wrap_lines(
     lines
 }
 
-/// HUD 面板矩形（右上安全区：从 y=TOP_SAFE_Y 起，右缘距屏右 8，避开原生 Back）。
+/// HUD 面板矩形（右上角紧凑位置：y 从 `HUD_TOP_Y` 起，右缘距屏右 8）。
 /// `rows` 为正文行数（折叠态为 0，仅两行；展开 3~5 行含换行）。
 pub fn hud_panel_rect(sw: f32, scale: f32, rows: usize) -> [f32; 4] {
     let w = HUD_W * scale;
     let extra = rows as f32 * LINE_H * scale;
     let h = (26.0 + extra).max(26.0 * scale);
-    let x = (sw - w - 8.0).max(4.0);
-    [x, TOP_SAFE_Y, w, h]
+    let x = (sw - w - HUD_RIGHT_MARGIN).max(4.0);
+    [x, HUD_TOP_Y, w, h]
 }
 
-/// 折叠态细徽章矩形（只一行，仍避开右上 Back）。
+/// 折叠态细徽章矩形（只一行，同样停在右上角紧凑位置）。
 pub fn hud_strip_rect(sw: f32, scale: f32) -> [f32; 4] {
     let w = HUD_W * scale;
     let h = 14.0 * scale;
-    let x = (sw - w - 8.0).max(4.0);
-    [x, TOP_SAFE_Y, w, h]
+    let x = (sw - w - HUD_RIGHT_MARGIN).max(4.0);
+    [x, HUD_TOP_Y, w, h]
 }
 
 /// 选 HUD 正文（第三行）文本：优先 `short_hint`，回退 `description`。
@@ -244,20 +246,21 @@ mod tests {
     }
 
     #[test]
-    fn hud_panel_and_strip_avoid_native_back_corner() {
-        // 手机屏 555x256，原生右上 Back 约在 (sw-53, 3, 50, 36)
+    fn hud_stays_in_top_right_compact_corner_no_auto_shift() {
+        // 手机屏 555x256：HUD 必须停在右上角原紧凑位置，不为 K 键/Back 自动下移。
         for scale in [1.0_f32, 1.22] {
             let r = hud_panel_rect(555.0, scale, 3);
-            assert!(r[1] >= TOP_SAFE_Y, "HUD 面板须在顶部安全线以下，避开 Back");
-            assert!(r[0] + r[2] <= 555.0 - 8.0 + 0.001, "HUD 面板右缘不得超出屏右 8px 内");
-            // 不压到 Back：面板 y 起点 40 >= Back 底缘 39
-            assert!(r[1] >= 39.0);
+            assert_eq!(r[1], HUD_TOP_Y, "HUD 面板 y 必须固定在原紧凑位置，不得自动下移");
+            assert!(r[1] < 10.0, "顶部紧凑位置应贴近屏幕上缘");
+            assert!(r[0] + r[2] <= 555.0 - HUD_RIGHT_MARGIN + 0.001, "右缘距屏右 8px");
             let s = hud_strip_rect(555.0, scale);
-            assert!(s[1] >= TOP_SAFE_Y);
-            assert!(s[0] + s[2] <= 555.0 - 8.0 + 0.001);
+            assert_eq!(s[1], HUD_TOP_Y, "折叠徽章同样不得自动下移");
+            assert!(s[0] + s[2] <= 555.0 - HUD_RIGHT_MARGIN + 0.001);
             // 行数越多面板越高（>= 基础高度）
             let r2 = hud_panel_rect(555.0, scale, 4);
             assert!(r2[3] > r[3]);
+            // 面板与折叠徽章横向对齐（同一 x）
+            assert_eq!(r[0], s[0]);
         }
         // 窄屏（320）时 x 仍 >= 4，不跑出左边
         let rn = hud_panel_rect(320.0, 1.22, 3);
@@ -301,5 +304,16 @@ mod tests {
         let narrow = wrap_lines(&stub, long, 12.0, 1.0, 1);
         assert_eq!(narrow.len(), 1);
         assert!(stub.text_width(&narrow[0]) <= 12.0 + 0.001, "极窄时也不得越界");
+        // 真实面板宽度下，每条内置任务的提示换行都不越界
+        for scale in [1.0_f32, 1.22] {
+            let max_w = (HUD_W * scale - 12.0 * scale).max(40.0);
+            for q in &catalog().quests {
+                let ls = wrap_lines(&stub, &hud_hint(q), max_w, scale, 2);
+                assert!(ls.len() >= 1 && ls.len() <= 2, "第三行最多 2 行");
+                for l in &ls {
+                    assert!(stub.text_width(l) * scale <= max_w + 0.001, "HUD 正文不得越出面板");
+                }
+            }
+        }
     }
 }

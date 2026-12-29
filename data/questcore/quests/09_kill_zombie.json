@@ -5,6 +5,7 @@
   "subtitle": "第四步：夜晚试炼",
   "short_hint": "夜幕降临后外出迎战，击杀 3 只僵尸。",
   "description": "夜幕降临后外出迎战，击杀 3 只僵尸。",
+  "icon": "minecraft:iron_sword",
   "objective": {
     "type": "kill",
     "target": "minecraft:zombie",

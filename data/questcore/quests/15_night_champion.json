@@ -1,0 +1,23 @@
+{
+  "id": "questcore:night_champion",
+  "chapter": "第二章 · 猎魔试炼",
+  "title": "夜之行者",
+  "subtitle": "汇流：夜之行者",
+  "short_hint": "弓做好、苦力怕清完，再去扫 6 只苦力怕或蜘蛛。",
+  "description": "把夜间的威胁彻底压下去：累计击杀 6 只苦力怕或蜘蛛。",
+  "icon": "minecraft:diamond_sword",
+  "objective": {
+    "type": "kill",
+    "target": "minecraft:creeper|minecraft:spider",
+    "count": 6
+  },
+  "prerequisites": [
+    "questcore:craft_bow",
+    "questcore:kill_creeper"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:iron_chestplate",
+    "count": 1
+  }
+}

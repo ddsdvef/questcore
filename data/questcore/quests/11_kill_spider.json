@@ -1,0 +1,22 @@
+{
+  "id": "questcore:kill_spider",
+  "chapter": "第二章 · 猎魔试炼",
+  "title": "洞穴清道夫",
+  "subtitle": "并行：洞穴清道夫",
+  "short_hint": "洞穴里遇到蜘蛛就清掉，击杀 3 只。",
+  "description": "蜘蛛白天不主动，但洞穴里随时可能扑上来。击杀 3 只蜘蛛。",
+  "icon": "minecraft:string",
+  "objective": {
+    "type": "kill",
+    "target": "minecraft:spider",
+    "count": 3
+  },
+  "prerequisites": [
+    "questcore:kill_zombie"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:string",
+    "count": 4
+  }
+}

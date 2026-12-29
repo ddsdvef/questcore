@@ -4,7 +4,8 @@
   "title": "百步穿杨",
   "subtitle": "第五步：百步穿杨",
   "short_hint": "注意走位躲避箭矢，击杀 3 只骷髅。",
-  "description": "注意走位躲避箭矢，击杀 3 只骷髅。",
+  "description": "骷髅会远程射击。注意走位躲避箭矢，击杀 3 只骷髅。",
+  "icon": "minecraft:arrow",
   "objective": {
     "type": "kill",
     "target": "minecraft:skeleton",

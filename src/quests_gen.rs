@@ -7,6 +7,7 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
   "subtitle": "第一步：木工入门",
   "short_hint": "砍树得原木，在背包合成格把原木做成木板。",
   "description": "把砍下的原木放进合成格，合成 8 块任意木板。",
+  "icon": "minecraft:oak_planks",
   "objective": {
     "type": "craft",
     "target": "#minecraft:planks",
@@ -24,8 +25,9 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
   "chapter": "第一章 · 新手启程",
   "title": "石器时代",
   "subtitle": "第二步：石器时代",
-  "short_hint": "先做木镐，向下挖掘圆石。",
+  "short_hint": "向下挖掘石头，攒够圆石类石料。",
   "description": "制作木镐后向下挖掘，破坏 10 块石头。",
+  "icon": "minecraft:stone",
   "objective": {
     "type": "break",
     "target": "minecraft:stone",
@@ -36,17 +38,40 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
   ],
   "reward": {
     "type": "item",
-    "item": "minecraft:iron_ingot",
-    "count": 2
+    "item": "minecraft:bread",
+    "count": 4
   }
 }"###),
-    ("03_craft_pickaxe.json", r###"{
+    ("03_gather_log.json", r###"{
+  "id": "questcore:gather_log",
+  "chapter": "第一章 · 新手启程",
+  "title": "伐木伐木",
+  "subtitle": "支线：木材储备",
+  "short_hint": "找棵树，砍 6 块原木备用。",
+  "description": "木材总是不够用。砍下 6 块原木（任意树种），为后面的建材与工具做准备。",
+  "icon": "minecraft:oak_log",
+  "objective": {
+    "type": "break",
+    "target": "#minecraft:logs",
+    "count": 6
+  },
+  "prerequisites": [
+    "questcore:craft_planks"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:apple",
+    "count": 4
+  }
+}"###),
+    ("04_craft_pickaxe.json", r###"{
   "id": "questcore:craft_pickaxe",
   "chapter": "第一章 · 新手启程",
   "title": "打造利器",
   "subtitle": "第三步：打造利器",
-  "short_hint": "用木棍与圆石在工作台合成石镐。",
+  "short_hint": "用木棍与石料在工作台合成石镐。",
   "description": "用圆石与木棍在工作台合成 1 把石镐。",
+  "icon": "minecraft:stone_pickaxe",
   "objective": {
     "type": "craft",
     "target": "minecraft:stone_pickaxe",
@@ -60,13 +85,102 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
     "count": 30
   }
 }"###),
-    ("04_kill_zombie.json", r###"{
+    ("05_craft_sword.json", r###"{
+  "id": "questcore:craft_sword",
+  "chapter": "第一章 · 新手启程",
+  "title": "护身兵刃",
+  "subtitle": "并行：护身兵刃",
+  "short_hint": "再合一把石剑，夜晚才有底气出门。",
+  "description": "用圆石与木棍在工作台合成 1 把石剑，为第二章的猎魔试炼做准备。",
+  "icon": "minecraft:stone_sword",
+  "objective": {
+    "type": "craft",
+    "target": "minecraft:stone_sword",
+    "count": 1
+  },
+  "prerequisites": [
+    "questcore:mine_stone"
+  ],
+  "reward": {
+    "type": "xp",
+    "count": 20
+  }
+}"###),
+    ("06_build_table.json", r###"{
+  "id": "questcore:build_table",
+  "chapter": "第一章 · 新手启程",
+  "title": "安家立业",
+  "subtitle": "并行：工作台",
+  "short_hint": "把 4 块木板摆进合成格，做一个工作台。",
+  "description": "用木板合成 1 个工作台，方便后续反复合成工具与建材。",
+  "icon": "minecraft:crafting_table",
+  "objective": {
+    "type": "craft",
+    "target": "minecraft:crafting_table",
+    "count": 1
+  },
+  "prerequisites": [
+    "questcore:gather_log"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:iron_ingot",
+    "count": 2
+  }
+}"###),
+    ("07_craft_fence.json", r###"{
+  "id": "questcore:craft_fence",
+  "chapter": "第一章 · 新手启程",
+  "title": "围栏小院",
+  "subtitle": "支线：围栏小院",
+  "short_hint": "用木棍和木板合成 4 段橡木围栏。",
+  "description": "用木板与木棍在工作台合成 4 段橡木围栏，给营地围一圈。",
+  "icon": "minecraft:oak_fence",
+  "objective": {
+    "type": "craft",
+    "target": "minecraft:oak_fence",
+    "count": 4
+  },
+  "prerequisites": [
+    "questcore:gather_log"
+  ],
+  "reward": {
+    "type": "xp",
+    "count": 15
+  }
+}"###),
+    ("08_ready_kit.json", r###"{
+  "id": "questcore:ready_kit",
+  "chapter": "第一章 · 新手启程",
+  "title": "整装待发",
+  "subtitle": "汇流：整装待发",
+  "short_hint": "镐、剑、工作台齐备后再去挖 5 块煤矿。",
+  "description": "装备齐了。往下挖，破坏 5 块煤矿石，为夜间照明与熔炼备料。",
+  "icon": "minecraft:coal",
+  "objective": {
+    "type": "break",
+    "target": "minecraft:coal_ore",
+    "count": 5
+  },
+  "prerequisites": [
+    "questcore:craft_pickaxe",
+    "questcore:craft_sword",
+    "questcore:build_table"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:iron_pickaxe",
+    "count": 1
+  }
+}"###),
+    ("09_kill_zombie.json", r###"{
   "id": "questcore:kill_zombie",
   "chapter": "第二章 · 猎魔试炼",
   "title": "夜晚试炼",
   "subtitle": "第四步：夜晚试炼",
   "short_hint": "夜幕降临后外出迎战，击杀 3 只僵尸。",
   "description": "夜幕降临后外出迎战，击杀 3 只僵尸。",
+  "icon": "minecraft:iron_sword",
   "objective": {
     "type": "kill",
     "target": "minecraft:zombie",
@@ -80,13 +194,14 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
     "count": 40
   }
 }"###),
-    ("05_kill_skeleton.json", r###"{
+    ("10_kill_skeleton.json", r###"{
   "id": "questcore:kill_skeleton",
   "chapter": "第二章 · 猎魔试炼",
   "title": "百步穿杨",
   "subtitle": "第五步：百步穿杨",
   "short_hint": "注意走位躲避箭矢，击杀 3 只骷髅。",
-  "description": "注意走位躲避箭矢，击杀 3 只骷髅。",
+  "description": "骷髅会远程射击。注意走位躲避箭矢，击杀 3 只骷髅。",
+  "icon": "minecraft:arrow",
   "objective": {
     "type": "kill",
     "target": "minecraft:skeleton",
@@ -99,6 +214,291 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
     "type": "item",
     "item": "minecraft:golden_apple",
     "count": 1
+  }
+}"###),
+    ("11_kill_spider.json", r###"{
+  "id": "questcore:kill_spider",
+  "chapter": "第二章 · 猎魔试炼",
+  "title": "洞穴清道夫",
+  "subtitle": "并行：洞穴清道夫",
+  "short_hint": "洞穴里遇到蜘蛛就清掉，击杀 3 只。",
+  "description": "蜘蛛白天不主动，但洞穴里随时可能扑上来。击杀 3 只蜘蛛。",
+  "icon": "minecraft:string",
+  "objective": {
+    "type": "kill",
+    "target": "minecraft:spider",
+    "count": 3
+  },
+  "prerequisites": [
+    "questcore:kill_zombie"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:string",
+    "count": 4
+  }
+}"###),
+    ("12_craft_bow.json", r###"{
+  "id": "questcore:craft_bow",
+  "chapter": "第二章 · 猎魔试炼",
+  "title": "自制猎弓",
+  "subtitle": "支线：自制猎弓",
+  "short_hint": "用木棍和线合成 1 把弓。",
+  "description": "用 3 根木棍和 3 股线在工作台合成 1 把弓，远程输出更安全。",
+  "icon": "minecraft:bow",
+  "objective": {
+    "type": "craft",
+    "target": "minecraft:bow",
+    "count": 1
+  },
+  "prerequisites": [
+    "questcore:kill_skeleton"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:arrow",
+    "count": 16
+  }
+}"###),
+    ("13_kill_creeper.json", r###"{
+  "id": "questcore:kill_creeper",
+  "chapter": "第二章 · 猎魔试炼",
+  "title": "拆弹专家",
+  "subtitle": "并行：拆弹专家",
+  "short_hint": "别让它贴脸！击杀 2 只苦力怕。",
+  "description": "苦力怕会爆炸，拉开距离用弓箭或远程击杀 2 只苦力怕。",
+  "icon": "minecraft:gunpowder",
+  "objective": {
+    "type": "kill",
+    "target": "minecraft:creeper",
+    "count": 2
+  },
+  "prerequisites": [
+    "questcore:kill_spider"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:gunpowder",
+    "count": 2
+  }
+}"###),
+    ("14_hunt_sheep.json", r###"{
+  "id": "questcore:hunt_sheep",
+  "chapter": "第二章 · 猎魔试炼",
+  "title": "羊毛储备",
+  "subtitle": "支线：羊毛储备",
+  "short_hint": "顺手击杀 3 只羊，取 4 块白色羊毛。",
+  "description": "夜里需要床。顺手击杀 3 只羊，攒下 4 块白色羊毛做床。",
+  "icon": "minecraft:white_wool",
+  "objective": {
+    "type": "kill",
+    "target": "minecraft:sheep",
+    "count": 3
+  },
+  "prerequisites": [
+    "questcore:kill_zombie"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:white_wool",
+    "count": 4
+  }
+}"###),
+    ("15_night_champion.json", r###"{
+  "id": "questcore:night_champion",
+  "chapter": "第二章 · 猎魔试炼",
+  "title": "夜之行者",
+  "subtitle": "汇流：夜之行者",
+  "short_hint": "弓做好、苦力怕清完，再去扫 6 只苦力怕或蜘蛛。",
+  "description": "把夜间的威胁彻底压下去：累计击杀 6 只苦力怕或蜘蛛。",
+  "icon": "minecraft:diamond_sword",
+  "objective": {
+    "type": "kill",
+    "target": "minecraft:creeper|minecraft:spider",
+    "count": 6
+  },
+  "prerequisites": [
+    "questcore:craft_bow",
+    "questcore:kill_creeper"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:iron_chestplate",
+    "count": 1
+  }
+}"###),
+    ("16_mine_iron.json", r###"{
+  "id": "questcore:mine_iron",
+  "chapter": "第三章 · 地下探险",
+  "title": "深入矿层",
+  "subtitle": "第六步：深入矿层",
+  "short_hint": "带着镐下矿，破坏 5 块铁矿石。",
+  "description": "带着镐深入矿层，破坏 5 块铁矿石。",
+  "icon": "minecraft:iron_ore",
+  "objective": {
+    "type": "break",
+    "target": "minecraft:iron_ore",
+    "count": 5
+  },
+  "prerequisites": [
+    "questcore:craft_pickaxe"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:coal",
+    "count": 6
+  }
+}"###),
+    ("17_mine_coal.json", r###"{
+  "id": "questcore:mine_coal",
+  "chapter": "第三章 · 地下探险",
+  "title": "能源储备",
+  "subtitle": "并行：能源储备",
+  "short_hint": "再挖 6 块煤矿石，照明与熔炼都要用。",
+  "description": "再次深入矿层，破坏 6 块煤矿石，攒足照明与熔炼的燃料。",
+  "icon": "minecraft:coal",
+  "objective": {
+    "type": "break",
+    "target": "minecraft:coal_ore",
+    "count": 6
+  },
+  "prerequisites": [
+    "questcore:mine_iron"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:bread",
+    "count": 6
+  }
+}"###),
+    ("18_dig_gravel.json", r###"{
+  "id": "questcore:dig_gravel",
+  "chapter": "第三章 · 地下探险",
+  "title": "沙砾淘金",
+  "subtitle": "支线：沙砾淘金",
+  "short_hint": "挖 8 块沙砾，看看能筛出多少燧石。",
+  "description": "地下矿道里常见沙砾堆。破坏 8 块沙砾，收集燧石。",
+  "icon": "minecraft:flint",
+  "objective": {
+    "type": "break",
+    "target": "minecraft:gravel",
+    "count": 8
+  },
+  "prerequisites": [
+    "questcore:mine_iron"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:flint",
+    "count": 4
+  }
+}"###),
+    ("19_craft_iron_pickaxe.json", r###"{
+  "id": "questcore:craft_iron_pickaxe",
+  "chapter": "第三章 · 地下探险",
+  "title": "铁镐进阶",
+  "subtitle": "第七步：铁镐进阶",
+  "short_hint": "用铁锭和木棍合成 1 把铁镐。",
+  "description": "用 3 个铁锭和 2 根木棍在工作台合成 1 把铁镐，才能挖到钻石。",
+  "icon": "minecraft:iron_pickaxe",
+  "objective": {
+    "type": "craft",
+    "target": "minecraft:iron_pickaxe",
+    "count": 1
+  },
+  "prerequisites": [
+    "questcore:mine_iron"
+  ],
+  "reward": {
+    "type": "xp",
+    "count": 50
+  }
+}"###),
+    ("20_mine_diamond.json", r###"{
+  "id": "questcore:mine_diamond",
+  "chapter": "第三章 · 地下探险",
+  "title": "闪耀深岩",
+  "subtitle": "第八步：闪耀深岩",
+  "short_hint": "带着铁镐，破坏 3 块钻石矿石。",
+  "description": "带着铁镐到更深处，破坏 3 块钻石矿石。",
+  "icon": "minecraft:diamond_ore",
+  "objective": {
+    "type": "break",
+    "target": "minecraft:diamond_ore",
+    "count": 3
+  },
+  "prerequisites": [
+    "questcore:craft_iron_pickaxe"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:diamond",
+    "count": 2
+  }
+}"###),
+    ("21_craft_diamond_sword.json", r###"{
+  "id": "questcore:craft_diamond_sword",
+  "chapter": "第三章 · 地下探险",
+  "title": "钻石锋刃",
+  "subtitle": "并行：钻石锋刃",
+  "short_hint": "用钻石与木棍合成 1 把钻石剑。",
+  "description": "用 2 颗钻石和 1 根木棍在工作台合成 1 把钻石剑。",
+  "icon": "minecraft:diamond_sword",
+  "objective": {
+    "type": "craft",
+    "target": "minecraft:diamond_sword",
+    "count": 1
+  },
+  "prerequisites": [
+    "questcore:mine_diamond"
+  ],
+  "reward": {
+    "type": "xp",
+    "count": 80
+  }
+}"###),
+    ("22_craft_diamond_pickaxe.json", r###"{
+  "id": "questcore:craft_diamond_pickaxe",
+  "chapter": "第三章 · 地下探险",
+  "title": "钻石镐头",
+  "subtitle": "并行：钻石镐头",
+  "short_hint": "用钻石与木棍合成 1 把钻石镐。",
+  "description": "用 3 颗钻石和 2 根木棍在工作台合成 1 把钻石镐，才能开采黑曜石。",
+  "icon": "minecraft:diamond_pickaxe",
+  "objective": {
+    "type": "craft",
+    "target": "minecraft:diamond_pickaxe",
+    "count": 1
+  },
+  "prerequisites": [
+    "questcore:mine_diamond"
+  ],
+  "reward": {
+    "type": "xp",
+    "count": 80
+  }
+}"###),
+    ("23_mine_obsidian.json", r###"{
+  "id": "questcore:mine_obsidian",
+  "chapter": "第三章 · 地下探险",
+  "title": "黑曜终章",
+  "subtitle": "汇流：黑曜终章",
+  "short_hint": "钻石剑、钻石镐都备好，采 3 块黑曜石收尾。",
+  "description": "钻石剑与钻石镐都已齐备。找到岩浆与水交汇处，破坏 3 块黑曜石完成本章。",
+  "icon": "minecraft:obsidian",
+  "objective": {
+    "type": "break",
+    "target": "minecraft:obsidian",
+    "count": 3
+  },
+  "prerequisites": [
+    "questcore:craft_diamond_sword",
+    "questcore:craft_diamond_pickaxe"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:emerald",
+    "count": 3
   }
 }"###),
 ];

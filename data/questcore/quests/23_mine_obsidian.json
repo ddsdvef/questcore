@@ -1,0 +1,23 @@
+{
+  "id": "questcore:mine_obsidian",
+  "chapter": "第三章 · 地下探险",
+  "title": "黑曜终章",
+  "subtitle": "汇流：黑曜终章",
+  "short_hint": "钻石剑、钻石镐都备好，采 3 块黑曜石收尾。",
+  "description": "钻石剑与钻石镐都已齐备。找到岩浆与水交汇处，破坏 3 块黑曜石完成本章。",
+  "icon": "minecraft:obsidian",
+  "objective": {
+    "type": "break",
+    "target": "minecraft:obsidian",
+    "count": 3
+  },
+  "prerequisites": [
+    "questcore:craft_diamond_sword",
+    "questcore:craft_diamond_pickaxe"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:emerald",
+    "count": 3
+  }
+}

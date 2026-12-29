@@ -1,0 +1,22 @@
+{
+  "id": "questcore:mine_iron",
+  "chapter": "第三章 · 地下探险",
+  "title": "深入矿层",
+  "subtitle": "第六步：深入矿层",
+  "short_hint": "带着镐下矿，破坏 5 块铁矿石。",
+  "description": "带着镐深入矿层，破坏 5 块铁矿石。",
+  "icon": "minecraft:iron_ore",
+  "objective": {
+    "type": "break",
+    "target": "minecraft:iron_ore",
+    "count": 5
+  },
+  "prerequisites": [
+    "questcore:craft_pickaxe"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:coal",
+    "count": 6
+  }
+}

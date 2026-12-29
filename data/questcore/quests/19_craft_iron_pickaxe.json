@@ -1,0 +1,21 @@
+{
+  "id": "questcore:craft_iron_pickaxe",
+  "chapter": "第三章 · 地下探险",
+  "title": "铁镐进阶",
+  "subtitle": "第七步：铁镐进阶",
+  "short_hint": "用铁锭和木棍合成 1 把铁镐。",
+  "description": "用 3 个铁锭和 2 根木棍在工作台合成 1 把铁镐，才能挖到钻石。",
+  "icon": "minecraft:iron_pickaxe",
+  "objective": {
+    "type": "craft",
+    "target": "minecraft:iron_pickaxe",
+    "count": 1
+  },
+  "prerequisites": [
+    "questcore:mine_iron"
+  ],
+  "reward": {
+    "type": "xp",
+    "count": 50
+  }
+}

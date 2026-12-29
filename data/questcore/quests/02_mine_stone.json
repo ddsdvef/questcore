@@ -3,8 +3,9 @@
   "chapter": "第一章 · 新手启程",
   "title": "石器时代",
   "subtitle": "第二步：石器时代",
-  "short_hint": "先做木镐，向下挖掘圆石。",
+  "short_hint": "向下挖掘石头，攒够圆石类石料。",
   "description": "制作木镐后向下挖掘，破坏 10 块石头。",
+  "icon": "minecraft:stone",
   "objective": {
     "type": "break",
     "target": "minecraft:stone",
@@ -15,7 +16,7 @@
   ],
   "reward": {
     "type": "item",
-    "item": "minecraft:iron_ingot",
-    "count": 2
+    "item": "minecraft:bread",
+    "count": 4
   }
 }
