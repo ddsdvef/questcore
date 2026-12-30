@@ -1,0 +1,39 @@
+{
+  "id": "questcore:submit_logs",
+  "group": "第一章 · 新手启程",
+  "chapter": "石器时代",
+  "title": "上缴木料",
+  "subtitle": "支线：上缴木料",
+  "short_hint": "背包里凑够 8 块原木，打开任务详情点「提交物品」。",
+  "description": "营地要修缮。凑齐 8 块任意原木后，在任务详情里点「提交物品」上交（会从背包扣除）。",
+  "icon": "minecraft:oak_log",
+  "objective": {
+    "type": "submit_item",
+    "target": "#minecraft:logs",
+    "count": 8
+  },
+  "prerequisites": [
+    "questcore:gather_log"
+  ],
+  "reward": {
+    "type": "random",
+    "rolls": 1,
+    "pool": [
+      {
+        "item": "minecraft:apple",
+        "count": 4,
+        "weight": 3
+      },
+      {
+        "item": "minecraft:bread",
+        "count": 2,
+        "weight": 2
+      },
+      {
+        "item": "minecraft:torch",
+        "count": 8,
+        "weight": 1
+      }
+    ]
+  }
+}

@@ -29,7 +29,7 @@ use mod_api::{ClientHost, DrawContext, Identifier};
 
 use crate::progress::{QuestProgress, QuestStatus, status_from_code};
 use crate::quest_def::{
-    Quest, QuestCatalog, Reward, catalog, headline, label_of_item_id, label_of_target,
+    ObjType, Quest, QuestCatalog, Reward, catalog, headline, label_of_item_id, label_of_target,
     quest_icon_id,
 };
 
@@ -711,8 +711,11 @@ pub struct DownCandidate {
     pub start_mouse: [f32; 2],
     pub max_disp: f32,
     pub cancelled: bool,
-    /// 这次按下期间发生过滚轮/滑动（触摸 Scroll 手势）；之后的拖动不再叠加平移。
+    /// 这次按下期间发生过滚轮/滑动（触摸 Scroll 手势）。
     pub scrolled: bool,
+    /// 按轴去重：某轴已由滑动平移过，该轴的拖动就不再叠加（另一轴仍可拖动平移）。
+    pub scrolled_x: bool,
+    pub scrolled_y: bool,
     pub in_side: bool,
     pub in_main: bool,
 }
@@ -863,6 +866,8 @@ impl UiState {
             max_disp: 0.0,
             cancelled: false,
             scrolled: false,
+            scrolled_x: false,
+            scrolled_y: false,
             in_side,
             in_main,
         });
@@ -878,6 +883,31 @@ impl UiState {
         sens: f32,
     ) -> bool {
         let l = self.layout(cat, big);
+        // 兜底：触摸拖动前没收到 press（down=None）时，主区内直接按 delta 平移；
+        // 落在按钮/底栏上不平移，也绝不弹详情、不误触按钮。
+        if self.down.is_none() {
+            let on_btn = hit_test(&l, mouse).is_some_and(|t| {
+                matches!(
+                    t,
+                    HitTarget::ZoomIn
+                        | HitTarget::ZoomOut
+                        | HitTarget::ZoomRes
+                        | HitTarget::PanCenter
+                        | HitTarget::SideToggle
+                        | HitTarget::HudToggle
+                        | HitTarget::Details
+                )
+            });
+            if l.popup.is_none() && in_rect(l.main, mouse) && !on_btn {
+                if delta[0].abs() > f32::EPSILON {
+                    self.pan[0] += delta[0];
+                }
+                if delta[1].abs() > f32::EPSILON {
+                    self.pan[1] += delta[1];
+                }
+            }
+            return true;
+        }
         if let Some(down) = &mut self.down {
             let disp = (mouse[0] - down.start_mouse[0]).hypot(mouse[1] - down.start_mouse[1]);
             down.max_disp = down.max_disp.max(disp);
@@ -893,13 +923,22 @@ impl UiState {
             .as_ref()
             .map(|d| matches!(d.target, None | Some(HitTarget::Node(_))))
             .unwrap_or(false);
-        // 同一次按下里已经由滚轮/滑动平移过（触摸 Scroll 手势）就不再叠加拖动平移
-        let already_scrolled = self.down.as_ref().map(|d| d.scrolled).unwrap_or(false);
+        // 按轴去重：滑动只占用真正有分量的那个轴，另一轴仍可拖动平移。
+        // （旧实现只要发生过一次轻微竖向滑动就整次按下都不再平移，导致左右拖不动）
+        let (scrolled_x, scrolled_y) = self
+            .down
+            .as_ref()
+            .map(|d| (d.scrolled_x, d.scrolled_y))
+            .unwrap_or((false, false));
         if in_side && l.side_max_scroll > 0.0 && delta[1].abs() > f32::EPSILON {
             self.scroll_y = (self.scroll_y - delta[1] * sens).clamp(0.0, l.side_max_scroll);
-        } else if in_main && pan_ok && !already_scrolled {
-            self.pan[0] += delta[0];
-            self.pan[1] += delta[1];
+        } else if in_main && pan_ok {
+            if !scrolled_x && delta[0].abs() > f32::EPSILON {
+                self.pan[0] += delta[0];
+            }
+            if !scrolled_y && delta[1].abs() > f32::EPSILON {
+                self.pan[1] += delta[1];
+            }
         }
         true
     }
@@ -937,7 +976,13 @@ impl UiState {
         if let Some(down) = &mut self.down {
             down.max_disp = down.max_disp.max(DRAG_THRESHOLD);
             down.cancelled = true;
-            down.scrolled = true;
+            if scroll[0].abs() > f64::EPSILON {
+                down.scrolled_x = true;
+            }
+            if scroll[1].abs() > f64::EPSILON {
+                down.scrolled_y = true;
+            }
+            down.scrolled = down.scrolled_x || down.scrolled_y;
         }
         if l.popup.is_some() {
             return true;
@@ -1094,6 +1139,12 @@ impl UiState {
             HitTarget::PopupClaim(qi) => {
                 let qid = cat.quests.get(qi).map(|q| q.id.clone()).unwrap_or_default();
                 let title = cat.quests.get(qi).map(|q| q.title.clone()).unwrap_or_default();
+                let is_submit = cat
+                    .quests
+                    .get(qi)
+                    .map(|q| q.objective.kind == ObjType::SubmitItem)
+                    .unwrap_or(false);
+                let short = short_quest_id(&qid).to_string();
                 match self.view_status(cat, qi) {
                     Some(QuestStatus::Completed) => {
                         self.push_banner(format!("「{title}」的奖励已经领取过了"), false, now);
@@ -1103,12 +1154,16 @@ impl UiState {
                         self.push_banner(format!("任务「{title}」尚未解锁"), false, now);
                         (true, None)
                     }
+                    Some(QuestStatus::InProgress) if is_submit => {
+                        // 提交型任务：目标未完成 -> 按钮是「提交物品」
+                        self.push_banner(format!("正在请求提交：{title}…"), true, now);
+                        (true, Some(UiEffect::RawCommand(format!("/quest submit {short}"))))
+                    }
                     Some(QuestStatus::InProgress) => {
                         self.push_banner(format!("任务「{title}」目标尚未达成"), false, now);
                         (true, None)
                     }
                     _ => {
-                        let short = short_quest_id(&qid).to_string();
                         self.push_banner(format!("正在请求领取：{title}…"), true, now);
                         (true, Some(UiEffect::RawCommand(format!("/quest claim {short}"))))
                     }
@@ -1145,7 +1200,7 @@ pub fn ui_state() -> &'static Mutex<UiState> {
 
 /// 回执文案分类：只有明确的成功回执才算成功（绿），其余（含服务端拒绝/错误）都是失败（红）。
 pub fn banner_success(text: &str) -> bool {
-    const OK_WORDS: [&str; 9] = [
+    const OK_WORDS: [&str; 12] = [
         "已领取",
         "正在追踪",
         "已取消追踪",
@@ -1155,6 +1210,9 @@ pub fn banner_success(text: &str) -> bool {
         "已折叠章节",
         "已切换到章节",
         "总进度",
+        "已提交物品",
+        "正在请求提交",
+        "正在请求领取",
     ];
     OK_WORDS.iter().any(|w| text.contains(w))
 }
@@ -1299,6 +1357,57 @@ pub fn node_icon_plan(status: QuestStatus) -> (bool, BadgeKind) {
 }
 
 /// 侧栏 / 节点统一的进度文案：`100%` / `8/8` / `0/10`。
+/// 详情弹窗奖励区要画的文字行（纯逻辑，便于单测保证不出现 `minecraft:` 原始 id、不超行数）。
+/// 第 1 行是奖励内容，后续行是池子说明与「（已领取）」。
+pub fn popup_reward_lines(rw: &Reward, rewarded: bool) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    match rw {
+        Reward::Item { .. } | Reward::Xp { .. } => {
+            out.push(rw.summary());
+        }
+        Reward::Random { rolls, pool } => {
+            out.push(format!("随机奖励（{} 选 {}）", pool.len(), (*rolls).max(1)));
+            let mut names: Vec<String> = pool
+                .iter()
+                .take(2)
+                .map(|e| format!("{} x{}", label_of_item_id(&e.item), e.count))
+                .collect();
+            if pool.len() > 2 {
+                names.push("…".to_string());
+            }
+            if !names.is_empty() {
+                out.push(format!("可能：{}", names.join("、")));
+            }
+        }
+    }
+    if rewarded {
+        out.push("（已领取）".to_string());
+    }
+    out
+}
+
+/// 奖励区图标矩形（相对奖励框）：用于几何单测确认「已领取」不压图标。
+pub fn popup_reward_icon_rect(rew_box: [f32; 4], ts: f32) -> [f32; 4] {
+    [rew_box[0] + 4.0, rew_box[1] + 17.0 * ts, 16.0 * ts, 16.0 * ts]
+}
+
+/// 奖励区文字列起点 x（图标右侧）。
+pub fn popup_reward_text_x(rew_box: [f32; 4], ts: f32) -> f32 {
+    rew_box[0] + 4.0 + 16.0 * ts + 4.0
+}
+
+/// 节点/弹窗进度文案：提交型任务在已解锁未完成时显示「待提交」（进度由服务端背包校验决定）。
+pub fn progress_label_for(q: &Quest, s: QuestStatus, cur: u32) -> String {
+    if q.objective.kind == ObjType::SubmitItem {
+        return match s {
+            QuestStatus::Completed | QuestStatus::ReadyToClaim => "100%".to_string(),
+            QuestStatus::Locked => format!("0/{}", q.objective.count),
+            QuestStatus::InProgress => "待提交".to_string(),
+        };
+    }
+    progress_label(s, cur, q.objective.count)
+}
+
 pub fn progress_label(s: QuestStatus, cur: u32, count: u32) -> String {
     match s {
         QuestStatus::Completed => "100%".to_string(),
@@ -1966,7 +2075,7 @@ pub fn draw_screen(
                 tcol,
                 false,
             );
-            let pl = progress_label(status, cur, q.objective.count);
+            let pl = progress_label_for(q, status, cur);
             let p_ts = node_scale * 0.72;
             let pw = md.text_width(&pl) * p_ts;
             md.text_scaled(
@@ -2051,10 +2160,11 @@ pub fn draw_screen(
                 draw_centered_text(d, brect, badge, l.ts * 0.85, status_color(status));
                 y += 18.0 * l.ts;
 
-                // 左右分栏：任务目标 | 任务奖励
+                // 左右分栏：任务目标 | 任务奖励（两框等高对齐，含随机奖励说明与「已领取」行）
                 let col_w = (pw - 6.0) * 0.5;
-                let obj_box = [px, y, col_w, 44.0 * l.ts];
-                let rew_box = [px + col_w + 6.0, y, col_w, 44.0 * l.ts];
+                let box_h = 58.0 * l.ts;
+                let obj_box = [px, y, col_w, box_h];
+                let rew_box = [px + col_w + 6.0, y, col_w, box_h];
                 draw_panel(d, obj_box, COL_TRACK, COL_PANEL_EDGE);
                 draw_panel(d, rew_box, COL_TRACK, COL_PANEL_EDGE);
 
@@ -2075,6 +2185,8 @@ pub fn draw_screen(
                 }
                 let obj_txt = if status == QuestStatus::Locked {
                     format!("未解锁 · 0/{}", q.objective.count)
+                } else if q.objective.kind == ObjType::SubmitItem {
+                    format!("待提交 · 需要 {}", q.objective.count)
                 } else {
                     format!("{}/{}", cur, q.objective.count)
                 };
@@ -2090,44 +2202,53 @@ pub fn draw_screen(
                 d.text_scaled(&ol2, [ox, oy + 11.0 * l.ts], l.ts * 0.85, status_color(status), false);
 
                 d.text_scaled("任务奖励", [rew_box[0] + 4.0, rew_box[1] + 3.0], l.ts * 0.82, COL_MUTED, false);
-                if let Reward::Item { item, count } = &q.reward {
-                    let rew_drew = draw_item_icon(host, d, item, [rew_box[0] + 4.0, oy], obj_icon_sz);
-                    if !rew_drew {
+                let rew_icon_at = popup_reward_icon_rect(rew_box, l.ts);
+                let rew_icon_pos = [rew_icon_at[0], rew_icon_at[1]];
+                let rew_text_x = popup_reward_text_x(rew_box, l.ts);
+                let rew_text_w = (rew_box[0] + col_w - rew_text_x - 3.0).max(20.0);
+                let rewarded = st.map(|s| s.rewarded.contains(&q.id)).unwrap_or(false);
+                let lines = popup_reward_lines(&q.reward, rewarded);
+
+                // 图标：物品奖励/随机池首项画图标，经验奖励不画
+                let icon_item: Option<String> = match &q.reward {
+                    Reward::Item { item, .. } => Some(item.clone()),
+                    Reward::Random { pool, .. } => pool.first().map(|e| e.item.clone()),
+                    Reward::Xp { .. } => None,
+                };
+                if let Some(item) = icon_item.as_deref() {
+                    let drew = draw_item_icon(host, d, item, rew_icon_pos, obj_icon_sz);
+                    if !drew {
                         draw_placeholder(
                             d,
-                            [rew_box[0] + 4.0, oy, obj_icon_sz, obj_icon_sz],
+                            [rew_icon_at[0], rew_icon_at[1], obj_icon_sz, obj_icon_sz],
                             0xFF33405A,
                             COL_PANEL_EDGE,
                         );
                     }
-                    let rx = rew_box[0] + 4.0 + obj_icon_sz + 4.0;
-                    let rl = fit_scaled(
-                        d,
-                        &format!("{} x{}", label_of_item_id(item), count),
-                        rew_box[0] + col_w - rx - 3.0,
-                        l.ts * 0.85,
-                    );
-                    d.text_scaled(&rl, [rx, oy], l.ts * 0.85, COL_ACCENT, false);
-                } else if let Reward::Xp { count } = &q.reward {
-                    let rx = rew_box[0] + 4.0;
-                    let rl = fit_scaled(
-                        d,
-                        &format!("经验值 +{count}"),
-                        rew_box[0] + col_w - rx - 3.0,
-                        l.ts * 0.85,
-                    );
-                    d.text_scaled(&rl, [rx, oy], l.ts * 0.85, COL_ACCENT, false);
                 }
-                let rew_flag = if st.map(|s| s.rewarded.contains(&q.id)).unwrap_or(false) {
-                    "（已领取）"
-                } else {
-                    ""
-                };
-                if !rew_flag.is_empty() {
-                    let rl = fit_scaled(d, rew_flag, rew_box[0] + col_w - 6.0, l.ts * 0.8);
-                    d.text_scaled(&rl, [rew_box[0] + 4.0, oy + 11.0 * l.ts], l.ts * 0.8, COL_MUTED, false);
+
+                // 文字列：从图标右侧起，第 2/3 行全部从文字列 x 开始，绝不压图标
+                let mut ry = oy;
+                let mut row_i = 0usize;
+                for line in &lines {
+                    let is_flag = line.starts_with("（已领取");
+                    let col = if is_flag { COL_MUTED } else { COL_ACCENT };
+                    let fs = if is_flag { l.ts * 0.8 } else { l.ts * 0.85 };
+                    let maxw = if icon_item.is_none() {
+                        (rew_box[0] + col_w - (rew_box[0] + 4.0) - 3.0).max(20.0)
+                    } else {
+                        rew_text_w
+                    };
+                    let tx = if icon_item.is_none() { rew_box[0] + 4.0 } else { rew_text_x };
+                    let fit = fit_scaled(d, line, maxw, fs);
+                    d.text_scaled(&fit, [tx, ry], fs, col, false);
+                    ry += 11.0 * l.ts;
+                    row_i += 1;
+                    if row_i >= 3 {
+                        break;
+                    }
                 }
-                y += 48.0 * l.ts;
+                y += 62.0 * l.ts;
 
                 // 描述（自动换行）
                 let lines_avail = ((pop.rect[1] + pop.rect[3] - 34.0 - y) / (11.0 * l.ts)).max(1.0) as usize;
@@ -2154,10 +2275,19 @@ pub fn draw_screen(
                     claim_fill,
                     if status == QuestStatus::ReadyToClaim { 0xFFFFD866 } else { COL_PANEL_EDGE },
                 );
+                let claim_label = if status == QuestStatus::Completed {
+                    "已领取"
+                } else if q.objective.kind == ObjType::SubmitItem
+                    && status == QuestStatus::InProgress
+                {
+                    "提交物品"
+                } else {
+                    "领取奖励"
+                };
                 draw_centered_text(
                     d,
                     pop.claim,
-                    if status == QuestStatus::Completed { "已领取" } else { "领取奖励" },
+                    claim_label,
                     l.ts * 0.9,
                     if status == QuestStatus::Locked { COL_MUTED } else { COL_TEXT },
                 );
@@ -2518,7 +2648,7 @@ mod tests {
         let (_c, eff) = st.on_release(&cat, false, n0.center, 600);
         assert!(eff.is_none());
         assert!(st.popup_qi.is_none(), "滑动后松手不得打开详情弹窗");
-        // 滑动后同一次按下里的拖动不再叠加平移
+        // 滑动后同一次按下里的拖动：按轴去重——竖向滑动只占用 y 轴，x 轴拖动仍可平移
         st.pan = [0.0, 0.0];
         let n1 = st.layout(&cat, false).nodes[0].clone();
         st.on_press(&cat, false, n1.center);
@@ -2528,7 +2658,31 @@ mod tests {
         let (_c2, eff2) = st.on_release(&cat, false, [n1.center[0] + 10.0, n1.center[1]], 610);
         assert!(eff2.is_none());
         assert!(st.popup_qi.is_none(), "滑动+拖动后松手不得打开弹窗");
-        assert_eq!(st.pan, pan_after_scroll, "同一次按下里滑动已平移，拖动不得重复叠加");
+        assert!(
+            (st.pan[1] - pan_after_scroll[1]).abs() < 0.001,
+            "y 轴已由滑动平移，拖动不得重复叠加 y：{:?} vs {:?}",
+            st.pan,
+            pan_after_scroll
+        );
+        assert!(
+            st.pan[0] > pan_after_scroll[0],
+            "x 轴未被滑动占用，横向拖动必须能平移 pan.x：{:?} vs {:?}",
+            st.pan,
+            pan_after_scroll
+        );
+        // 竖向拖动同理：纯横向滑动只占用 x 轴，y 轴拖动仍可平移
+        st.pan = [0.0, 0.0];
+        let n2 = st.layout(&cat, false).nodes[0].clone();
+        st.on_press(&cat, false, n2.center);
+        st.on_scroll(&cat, false, main_pt, [1.5, 0.0], 1.0);
+        let pan_after_h = st.pan;
+        st.on_drag(&cat, false, [n2.center[0], n2.center[1] + 9.0], [0.0, 9.0], 1.0);
+        st.on_release(&cat, false, [n2.center[0], n2.center[1] + 9.0], 611);
+        assert!(
+            st.pan[1] > pan_after_h[1],
+            "y 轴未被横向滑动占用，竖向拖动必须能平移 pan.y"
+        );
+        assert!((st.pan[0] - pan_after_h[0]).abs() < 0.001, "x 轴不得重复叠加");
         // 缩放只由按钮负责：+ / - / 1:1
         let zin = center(st.layout(&cat, false).zoom_in);
         let zb = st.zoom;
@@ -3041,6 +3195,146 @@ mod tests {
                 assert_eq!(&cat.chapter_group[*ci], &cat.groups[gi]);
             }
         }
+    }
+
+    #[test]
+    fn popup_reward_flag_never_overlaps_item_icon() {
+        // 奖励区：图标在左上，文字列从图标右侧起；「（已领取）」与池子说明都从文字列 x 起，绝不压图标。
+        let ts = 1.0_f32;
+        let rew_box = [200.0, 100.0, 140.0, 58.0 * ts];
+        let icon = popup_reward_icon_rect(rew_box, ts);
+        let tx = popup_reward_text_x(rew_box, ts);
+        assert!(tx >= icon[0] + icon[2], "文字列 x 必须在图标右侧");
+        let oy = rew_box[1] + 17.0 * ts;
+        for rw in [
+            Reward::Item { item: "minecraft:apple".into(), count: 4 },
+            Reward::Xp { count: 30 },
+            Reward::Random {
+                rolls: 1,
+                pool: vec![
+                    crate::quest_def::PoolEntry { item: "minecraft:apple".into(), count: 4, weight: 3 },
+                    crate::quest_def::PoolEntry { item: "minecraft:bread".into(), count: 2, weight: 1 },
+                ],
+            },
+        ] {
+            let lines = popup_reward_lines(&rw, true);
+            assert!(lines.len() <= 3, "奖励区最多 3 行，实际 {lines:?}");
+            assert!(lines.last().unwrap().contains("已领取"), "已领取行应在最后");
+            // 逐行验证：文字左缘在文字列 x（不进入图标矩形）
+            let mut y = oy;
+            for line in &lines {
+                let lrect = [tx, y, 10.0 * line.chars().count() as f32, 11.0 * ts];
+                assert!(
+                    !rects_intersect(lrect, icon),
+                    "行「{line}」不得压住奖励图标：line={lrect:?} icon={icon:?}"
+                );
+                y += 11.0 * ts;
+            }
+            // 全部行都在奖励框内
+            assert!(y <= rew_box[1] + rew_box[3] + 0.001, "奖励文字不得溢出奖励框：{y} > {}", rew_box[1] + rew_box[3]);
+        }
+        // 经验奖励无图标时文字从框内左缘开始
+        let lines = popup_reward_lines(&Reward::Xp { count: 30 }, false);
+        assert_eq!(lines, vec!["经验值 +30".to_string()]);
+    }
+
+    #[test]
+    fn reward_texts_never_leak_raw_minecraft_ids() {
+        // 所有奖励摘要 / 弹窗行 / 横幅回执都不得出现 minecraft: 原始 id
+        for q in &catalog().quests {
+            let sum = q.reward.summary();
+            assert!(!sum.contains("minecraft:"), "任务 {} 奖励摘要泄漏原始 id: {sum}", q.id);
+            for line in popup_reward_lines(&q.reward, true) {
+                assert!(!line.contains("minecraft:"), "任务 {} 弹窗行泄漏原始 id: {line}", q.id);
+            }
+        }
+        // 内置任务里确实有 random 与 submit_item
+        let has_random = catalog().quests.iter().any(|q| matches!(q.reward, Reward::Random { .. }));
+        let has_submit = catalog().quests.iter().any(|q| q.objective.kind == ObjType::SubmitItem);
+        assert!(has_random, "内置任务应含随机奖励示例");
+        assert!(has_submit, "内置任务应含提交物品示例");
+        // 横幅成功判定仍能识别中文回执
+        assert!(banner_success("[任务] 已领取「木工入门」奖励：火把 x8"));
+        assert!(banner_success("[任务] 已领取「上缴木料」随机奖励：苹果 x4"));
+        assert!(banner_success("[任务] 已提交物品：原木 x8"));
+    }
+
+    #[test]
+    fn drag_without_press_fallback_pans_and_ignores_buttons() {
+        // down=None（触摸拖动前未收到 press）时：主区内直接按 delta 平移，不弹详情
+        let cat = catalog();
+        let mut st = fresh_state(&cat);
+        let l = st.layout(&cat, false);
+        let mid = [l.main[0] + l.main[2] * 0.5, l.main[1] + l.main[3] * 0.5];
+        assert!(st.down.is_none());
+        st.on_drag(&cat, false, mid, [12.0, -4.0], 1.0);
+        assert!((st.pan[0] - 12.0).abs() < 0.01, "兜底拖动应平移 x");
+        assert!((st.pan[1] + 4.0).abs() < 0.01, "兜底拖动应平移 y");
+        assert!(st.popup_qi.is_none(), "兜底拖动不得弹详情");
+        // 落在缩放/回中按钮上不平移、不误触
+        let zin = center(l.zoom_in);
+        let pan_before = st.pan;
+        st.on_drag(&cat, false, zin, [10.0, 0.0], 1.0);
+        assert_eq!(st.pan, pan_before, "按钮上拖动不得平移");
+        assert!(st.popup_qi.is_none());
+        // 弹窗打开时兜底拖动不平移
+        st.popup_qi = Some(0);
+        st.on_drag(&cat, false, mid, [10.0, 0.0], 1.0);
+        assert_eq!(st.pan, pan_before, "弹窗打开时不得平移画布");
+    }
+
+    #[test]
+    fn submit_item_popup_shows_submit_button_and_emits_submit_command() {
+        let cat = catalog();
+        let qi = cat
+            .quests
+            .iter()
+            .position(|q| q.objective.kind == ObjType::SubmitItem)
+            .expect("内置任务应含 submit_item");
+        let qid = cat.quests[qi].id.clone();
+        let short = short_quest_id(&qid).to_string();
+        let mut st = fresh_state(&cat);
+        // 切到该任务所在章节
+        let ci = cat.chapters.iter().position(|c| c == &cat.quests[qi].chapter).unwrap();
+        st.select_chapter(&cat, false, ci);
+        st.popup_qi = Some(qi);
+        st.synced_view.insert(qid.clone(), (1, 0));
+        let pop = st.layout(&cat, false).popup.clone().unwrap();
+        let claim_c = center(pop.claim);
+        st.on_press(&cat, false, claim_c);
+        let (_c, eff) = st.on_release(&cat, false, claim_c, 700);
+        match eff {
+            Some(UiEffect::RawCommand(cmd)) => {
+                assert_eq!(cmd, format!("/quest submit {short}"), "提交型任务未完成时应发 /quest submit");
+                assert!(!cmd.contains(':'));
+            }
+            other => panic!("expected submit command, got {other:?}"),
+        }
+        // 目标达成（状态码 2）后改为领取奖励命令
+        st.synced_view.insert(qid.clone(), (2, cat.quests[qi].objective.count));
+        st.on_press(&cat, false, claim_c);
+        let (_c, eff2) = st.on_release(&cat, false, claim_c, 710);
+        match eff2 {
+            Some(UiEffect::RawCommand(cmd)) => {
+                assert_eq!(cmd, format!("/quest claim {short}"), "提交完成应发领取命令");
+            }
+            other => panic!("expected claim command, got {other:?}"),
+        }
+        // 已领取：禁用，不再发命令
+        st.synced_view.insert(qid.clone(), (3, cat.quests[qi].objective.count));
+        st.on_press(&cat, false, claim_c);
+        let (_c, eff3) = st.on_release(&cat, false, claim_c, 720);
+        assert!(eff3.is_none(), "已领取不得再发命令");
+        // 未解锁：拒绝并红字提示
+        st.synced_view.insert(qid.clone(), (0, 0));
+        st.on_press(&cat, false, claim_c);
+        let (_c, eff4) = st.on_release(&cat, false, claim_c, 730);
+        assert!(eff4.is_none());
+        assert!(!st.banner.as_ref().unwrap().success);
+        // 节点进度文案：未解锁 0/N、已解锁未完成「待提交」、完成 100%
+        assert_eq!(progress_label_for(&cat.quests[qi], QuestStatus::Locked, 0), format!("0/{}", cat.quests[qi].objective.count));
+        assert_eq!(progress_label_for(&cat.quests[qi], QuestStatus::InProgress, 0), "待提交");
+        assert_eq!(progress_label_for(&cat.quests[qi], QuestStatus::ReadyToClaim, 0), "100%");
     }
 
     #[test]

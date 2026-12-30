@@ -67,7 +67,7 @@ fn err_text(msg: impl Into<String>) -> Box<Text> {
 }
 
 const USAGE_HINT: &str =
-    "§b[QuestCore] 用法：/quest 打开任务书 | /quest track <任务id>（如 craft_planks 或 questcore:craft_planks）| /quest untrack 取消追踪 | /quest claim <任务id> 领奖 | /quest status 查看进度";
+    "§b[QuestCore] 用法：/quest 打开任务书 | /quest track <任务id>（如 craft_planks 或 questcore:craft_planks）| /quest untrack 取消追踪 | /quest claim <任务id> 领奖 | /quest submit <任务id> 提交物品 | /quest status 查看进度";
 
 pub fn run_server_cmd(
     host: &mut dyn ServerHost,
@@ -96,6 +96,14 @@ pub fn run_server_cmd(
                 server::cmd_claim(host, player, &raw)
             }
         }
+        "submit" => {
+            let raw = arg_str(inv, "id").map(|s| normalize_cmd_id(&s)).unwrap_or_default();
+            if raw.is_empty() {
+                Err("用法：/quest submit <任务id>（如 submit_logs 或 questcore:submit_logs）".to_string())
+            } else {
+                server::cmd_submit(host, player, &raw)
+            }
+        }
         "status" | "list" | "progress" => Ok(server::cmd_status(host, player)),
         "" | "help" => Ok(USAGE_HINT.to_string()),
         other => Err(format!("未知子命令 '{other}'，输入 /quest help 查看用法")),
@@ -122,6 +130,8 @@ pub fn server_usage_specs(root: &str) -> Vec<String> {
         format!("{root} untrack"),
         format!("{root} claim"),
         format!("{root} claim <id:text>"),
+        format!("{root} submit"),
+        format!("{root} submit <id:text>"),
         format!("{root} status"),
         format!("{root} help"),
     ]

@@ -2,11 +2,11 @@
 
 - 模组 id：`questcore`；包名：`mod-questcore`；`edition = "2024"`；依赖仅 `sunrise-mod-api`（零第三方 crate）。
 - 任务定义放在 `data/questcore/quests/*.json`。由于 Starling 预编译不支持源码内联包含宏，用 `python3 tools/gen_quests_rs.py` 生成 `src/quests_gen.rs` 静态 JSON 字符串表，运行时逐个用 SDK 自带 `mod_api::serde_json` 解析：单个 JSON 损坏/字段非法/前置不存在/循环依赖只会被记录到加载报告并跳过，不影响其它任务。
-- 层级：**章节组 group → 章节 chapter → 任务 quest**。内置 **3 个章节组 / 4 个章节 / 23 个任务**：
-  - 第一章 · 新手启程（初入荒野 4 + 石器时代 4）
-  - 第二章 · 猎魔试炼（夜之试炼 7）
+- 层级：**章节组 group → 章节 chapter → 任务 quest**。内置 **3 个章节组 / 4 个章节 / 25 个任务**：
+  - 第一章 · 新手启程（初入荒野 4 + 石器时代 5）
+  - 第二章 · 猎魔试炼（夜之试炼 8）
   - 第三章 · 地下探险（深岩宝藏 8）
-  包含并行分支（一个前置派生出多个后续）与汇聚节点（多个前置汇入同一任务），目标类型 `craft` / `break` / `kill`，奖励 `item` / `xp`。
+  包含并行分支（一个前置派生出多个后续）与汇聚节点（多个前置汇入同一任务），目标类型 `craft` / `break` / `kill` / `submit_item`，奖励 `item` / `xp` / `random`。
   每条任务 JSON 含：`id`、`group`、`chapter`、`title`、`subtitle`（阶段标题）、`short_hint`（HUD 提示，最多 2 行自动换行）、`description`（弹窗正文）、`icon`（图标物品 id）、`objective{type,target,count}`、`prerequisites`、`reward`。
 
 ## 打开方式与命令
@@ -15,7 +15,8 @@
 - 键盘 `K`：打开/关闭任务书。
 - `/quest track <任务id>`：追踪指定已解锁未完成任务。
 - `/quest untrack`：取消追踪（无 tracked 时 HUD 不绘制）。
-- `/quest claim <任务id>`：领取已完成未领奖任务的奖励（服务端发放：物品走 `give`，经验走 `give_experience_points`）。
+- `/quest claim <任务id>`：领取已完成未领奖任务的奖励（服务端发放：物品走 `give`，经验走 `give_experience_points`，随机奖励按权重抽取后逐个 `give`）。
+- `/quest submit <任务id>`：提交物品型任务（`objective.type = submit_item`）：服务端先校验已解锁未完成 + 背包里 `target`（物品 id 或 `#tag`）总数 ≥ `count`，再按格扣除（不足则红字拒绝，绝不部分扣除），然后标记目标达成、解锁后续，最后仍需手动 `/quest claim` 领奖。
 - `/quest status`（或 `/quest help`）：在聊天中打印进度或帮助。
 
 ### 命令参数说明（修复过的一个 Bug）
@@ -45,12 +46,18 @@ Sunrise 的 `<id:string>` 是 Brigadier `StringArgumentType.string()`（Quotable
 - 自动 DAG 分层布局带缓存（只按章节/目录长度重算），绘制时只画视窗内节点。
 - 平移/缩放：
   - **滑动/滚轮 = 平移画布**（`screen_mouse_scrolled_pre` -> `UiState::on_scroll`）：按 `scroll` delta 更新 `pan_x/pan_y`，乘 `scroll_sensitivity`（`PAN_SCROLL_STEP=34`），**不再触发缩放**；侧栏滚动仍只滚列表。
-  - 鼠标拖动（`screen_mouse_dragged_pre`，累计位移 ≥7px 才算平移，<7px 仍算点击）；同一次按下里已由滑动平移过就不再叠加拖动平移。
+  - 鼠标/单指拖动（`screen_mouse_dragged_pre`，累计位移 ≥7px 才算平移，<7px 仍算点击）；水平与垂直 delta 都更新 `pan[0]`/`pan[1]`。
+  - **按轴去重**：滑动只占用真正非零的那个轴（`DownCandidate.scrolled_x/scrolled_y`），另一轴仍可拖动平移（旧实现一个轻微竖向滑动就会把横向拖动一起吞掉）。
+  - **down 缺失兜底**：触摸拖动前若没收到 press（`down = None`），主区内直接按 delta 平移；落在缩放/回中/底栏按钮上不平移，也绝不弹详情。
   - 滑动/拖动 ≥7px 会取消本次点按，松手不会误开详情弹窗。
   - **缩放只由右下角 − / 1:1 / + 按钮负责**（以画布中心为不动点），1:1 同时复位缩放与平移。
   - 画布左下角只有一个**「◎」回中按钮**（点击把 pan 归零，回到自动居中）；四向平移按钮已删除。
-- 详情弹窗：左右分栏（任务目标 | 任务奖励，含图标与进度文本）+ 自动换行描述 + 领取奖励 / 置顶追踪 / 返回；只有**点击画布圆形节点**或**底栏「详情」按钮**才打开；点弹窗外空白关闭，不误触底层。
+- 详情弹窗：左右分栏（任务目标 | 任务奖励，两框等高 58*ts）+ 自动换行描述 + 领取奖励 / 置顶追踪 / 返回；只有**点击画布圆形节点**或**底栏「详情」按钮**才打开；点弹窗外空白关闭，不误触底层。
+  - 奖励区：图标在左上（16*ts），文字列从图标右侧起；奖励内容 / 池子说明 /「（已领取）」全部从文字列 x 开始按行排列，**绝不压图标**（单测 `popup_reward_flag_never_overlaps_item_icon` 锁住）。
+  - 所有奖励与回执文字都用 `label_of_item_id` 转中文（如「苹果 x4」），**不出现 `minecraft:` 原始 id**（单测 `reward_texts_never_leak_raw_minecraft_ids` 锁住）。
+  - 按钮文案：普通任务「领取奖励」/ 已领「已领取」；`submit_item` 任务已解锁未完成时显示「**提交物品**」（发 `/quest submit <短id>`），提交后变「领取奖励」。
 - 触摸手势：按下只记录候选，累计位移 ≥7px 取消本次点按，<7px 且松开在同目标才触发。
+- **双指缩放：平台不支持**。Sunrise SDK 的屏幕输入钩子只有单指针（`screen_mouse_button_pressed/dragged/released_pre`、`screen_mouse_scrolled_pre`、`screen_mouse_moved_pre`），底层的 `TouchPointer` 只跟踪第一根手指，没有多指/捏合钩子；因此缩放只由右下角 − / 1:1 / + 按钮负责，不伪造手势。
 - 顶部 2.5 秒回执横幅：成功绿、失败红字（服务端返回的任何非成功回执都按失败显示）。
 
 ## 右上角 HUD

@@ -12,6 +12,8 @@ pub enum ObjType {
     Craft,
     Break,
     Kill,
+    /// 提交物品：背包里凑够 `target`（物品 id 或 `#tag`）的 `count` 个后由 `/quest submit` 扣除。
+    SubmitItem,
 }
 
 impl ObjType {
@@ -20,6 +22,7 @@ impl ObjType {
             Self::Craft => "合成",
             Self::Break => "破坏",
             Self::Kill => "击杀",
+            Self::SubmitItem => "提交",
         }
     }
 
@@ -28,24 +31,61 @@ impl ObjType {
             "craft" | "item_crafted" => Some(Self::Craft),
             "break" | "destroy" | "player_destroyed_block" => Some(Self::Break),
             "kill" | "living_death" => Some(Self::Kill),
+            "submit_item" | "submit" => Some(Self::SubmitItem),
             _ => None,
         }
     }
+}
+
+/// 随机奖励池里的一个条目。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoolEntry {
+    pub item: String,
+    pub count: u32,
+    pub weight: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reward {
     Item { item: String, count: u32 },
     Xp { count: i32 },
+    /// 随机奖励：按权重从 `pool` 抽 `rolls` 次（每次独立抽 1 条）。
+    Random { rolls: u32, pool: Vec<PoolEntry> },
 }
 
 impl Reward {
+    /// 面向玩家的一行中文摘要（绝不出现 `minecraft:` 原始 id）。
     pub fn summary(&self) -> String {
         match self {
-            Self::Item { item, count } => format!("{item} x{count}"),
+            Self::Item { item, count } => format!("{} x{count}", label_of_item_id(item)),
             Self::Xp { count } => format!("经验值 +{count}"),
+            Self::Random { rolls, pool } => {
+                format!("随机奖励（{} 选 {}）", pool.len(), (*rolls).max(1))
+            }
         }
     }
+}
+
+/// 权重池总权重（0 表示空池 / 全 0 权重，调用方必须安全跳过）。
+pub fn pool_total(pool: &[PoolEntry]) -> u32 {
+    pool.iter().map(|e| e.weight).fold(0u32, |a, b| a.saturating_add(b))
+}
+
+/// 纯权重抽取：`roll` 取 `0..pool_total(pool)`，返回命中的池下标。
+/// 空池 / 全 0 权重 / `roll` 越界都返回 `None`，绝不 panic。
+pub fn pick_weighted(pool: &[PoolEntry], roll: u32) -> Option<usize> {
+    let total = pool_total(pool);
+    if total == 0 || roll >= total {
+        return None;
+    }
+    let mut acc = 0u32;
+    for (i, e) in pool.iter().enumerate() {
+        acc = acc.saturating_add(e.weight);
+        if roll < acc {
+            return Some(i);
+        }
+    }
+    None
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,6 +177,17 @@ pub fn label_of_target(target: &str) -> String {
         "experience_bottle" => "附魔之瓶".to_string(),
         "enchanted_book" => "附魔书".to_string(),
         "iron_chestplate" => "铁胸甲".to_string(),
+        "string" => "线".to_string(),
+        "gunpowder" => "火药".to_string(),
+        "white_wool" => "白色羊毛".to_string(),
+        "flint" => "燧石".to_string(),
+        "gravel" => "沙砾".to_string(),
+        "coal_ore" => "煤矿石".to_string(),
+        "obsidian" => "黑曜石".to_string(),
+        "crafting_table" => "工作台".to_string(),
+        "oak_fence" => "橡木围栏".to_string(),
+        "bow" => "弓".to_string(),
+        "stone_sword" => "石剑".to_string(),
         _ => tail.to_string(),
     }
 }
@@ -278,7 +329,7 @@ pub fn parse_quest_value(v: &Value) -> Result<Quest, String> {
     let obj = v.get("objective").ok_or("缺少 objective 对象")?;
     let kind_str = obj.get("type").and_then(Value::as_str).ok_or("objective 缺少 type")?;
     let kind = ObjType::parse(kind_str)
-        .ok_or_else(|| format!("不支持的 objective.type '{kind_str}'（仅支持 craft/break/kill）"))?;
+        .ok_or_else(|| format!("不支持的 objective.type '{kind_str}'（仅支持 craft/break/kill/submit_item）"))?;
     let raw_target = obj
         .get("target")
         .and_then(Value::as_str)
@@ -336,7 +387,39 @@ pub fn parse_quest_value(v: &Value) -> Result<Quest, String> {
             }
             Reward::Xp { count: count as i32 }
         }
-        other => return Err(format!("不支持的 reward.type '{other}'（支持 item/xp）")),
+        "random" => {
+            let rolls = rw.get("rolls").and_then(Value::as_u64).unwrap_or(1).clamp(1, 64) as u32;
+            let arr = rw.get("pool").and_then(Value::as_array);
+            let mut pool: Vec<PoolEntry> = Vec::new();
+            if let Some(arr) = arr {
+                for e in arr {
+                    let Some(item) = e
+                        .get("item")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_ascii_lowercase)
+                    else {
+                        continue;
+                    };
+                    let count = e.get("count").and_then(Value::as_u64).unwrap_or(0);
+                    if count == 0 || count > 9999 {
+                        continue;
+                    }
+                    let weight = e.get("weight").and_then(Value::as_u64).unwrap_or(1).min(1000) as u32;
+                    if weight == 0 {
+                        continue;
+                    }
+                    pool.push(PoolEntry { item, count: count as u32, weight });
+                }
+            }
+            if pool.is_empty() {
+                // 坏池（缺 pool / 全非法条目）：安全跳过该任务，不崩
+                return Err("random 奖励的 pool 为空或全部条目非法".to_string());
+            }
+            Reward::Random { rolls, pool }
+        }
+        other => return Err(format!("不支持的 reward.type '{other}'（支持 item/xp/random）")),
     };
 
     Ok(Quest { id, group, chapter, title, subttitle, description, short_hint, icon, objective, prerequisites, reward })

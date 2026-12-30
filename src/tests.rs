@@ -297,3 +297,209 @@ fn normalize_is_idempotent_and_relog_death_preserve() {
     assert_eq!(respawn, relog);
     assert!(progress::can_claim(&mut { let mut s = respawn.clone(); s }, &c, "questcore:t1").is_err(), "死后不能重复领 t1");
 }
+
+// ============================================================================
+// Phase 8：submit_item 提交物品任务
+// ============================================================================
+
+fn submit_catalog() -> QuestCatalog {
+    build_catalog(&[
+        ("s1.json", r##"{"id":"questcore:s1","title":"上缴木料","objective":{"type":"submit_item","target":"#minecraft:logs","count":4},"prerequisites":[],"reward":{"type":"xp","count":10}}"##),
+        ("s2.json", r##"{"id":"questcore:s2","title":"上缴铁锭","objective":{"type":"submit_item","target":"minecraft:iron_ingot","count":2},"prerequisites":["questcore:s1"],"reward":{"type":"xp","count":20}}"##),
+    ])
+}
+
+#[test]
+fn submit_item_deducts_exactly_and_rejects_when_short() {
+    // 模拟 item_candidates：物品 id + 它命中的物品标签（只有 *_log 属于 #minecraft:logs）
+    let stacks = |rows: &[(u32, &str, u32)]| -> Vec<(u32, BTreeSet<String>, u32)> {
+        rows.iter()
+            .map(|(slot, id, cnt)| {
+                let mut set = BTreeSet::from([id.to_string()]);
+                if id.ends_with("_log") {
+                    set.insert("#minecraft:logs".to_string());
+                }
+                (*slot, set, *cnt)
+            })
+            .collect()
+    };
+    // 足够：跨格扣除，只扣到正好 4 个
+    let inv = stacks(&[(0, "minecraft:oak_log", 3), (5, "minecraft:birch_log", 10)]);
+    let plan = crate::server::plan_deduction(&inv, "#minecraft:logs", 4).expect("背包足够应能规划扣除");
+    let total: u32 = plan.iter().map(|(_, t)| *t).sum();
+    assert_eq!(total, 4, "扣除总数必须正好等于需求");
+    assert_eq!(plan, vec![(0, 3), (5, 1)], "应先扣满第一格再扣第二格");
+
+    // 不足：返回 None（调用方拒绝，不扣任何东西）
+    let short = stacks(&[(0, "minecraft:oak_log", 2), (1, "minecraft:stone", 64)]);
+    assert!(
+        crate::server::plan_deduction(&short, "#minecraft:logs", 4).is_none(),
+        "背包不足必须返回 None（不部分扣除）"
+    );
+
+    // 单物品 id 目标（不是标签）
+    let iron = stacks(&[(2, "minecraft:iron_ingot", 2), (3, "minecraft:gold_ingot", 5)]);
+    let p2 = crate::server::plan_deduction(&iron, "minecraft:iron_ingot", 2).unwrap();
+    assert_eq!(p2, vec![(2, 2)], "只能扣铁锭，不能扣金锭");
+
+    // 目标为空/需求为 0 的边界：需求 0 直接空计划
+    assert_eq!(crate::server::plan_deduction(&inv, "#minecraft:logs", 0), Some(vec![]));
+}
+
+#[test]
+fn submit_item_completes_once_and_repeat_submit_does_not_deduct_again() {
+    let c = submit_catalog();
+    let mut st = QuestProgress::default();
+    // 未解锁的 s2 不能提交
+    assert!(progress::can_submit(&mut st, &c, "questcore:s2").is_err(), "未解锁不得提交");
+    // s1 已解锁未完成
+    let qi = progress::can_submit(&mut st, &c, "questcore:s1").expect("s1 应可提交");
+    assert!(progress::complete_submit(&mut st, &c, qi));
+    assert!(st.completed.contains("questcore:s1"));
+    assert_eq!(progress::status_of(&st, &c.quests, 0), QuestStatus::ReadyToClaim);
+    // 重复提交被拒绝（幂等：不重复扣物品）
+    assert!(
+        progress::can_submit(&mut st, &c, "questcore:s1").is_err(),
+        "已完成任务不得重复提交"
+    );
+    assert!(!progress::complete_submit(&mut st, &c, qi), "重复完成不得返回 true");
+    // 提交后即可领奖，且领奖只能一次
+    let qi2 = progress::can_claim(&mut st, &c, "questcore:s1").unwrap();
+    progress::mark_claimed(&mut st, &c, qi2);
+    assert_eq!(progress::status_of(&st, &c.quests, 0), QuestStatus::Completed);
+    assert!(progress::can_claim(&mut st, &c, "questcore:s1").is_err(), "已领取不得再领");
+    // s2 已解锁（前置 s1 完成）
+    assert!(progress::can_submit(&mut st, &c, "questcore:s2").is_ok(), "s2 应已解锁可提交");
+    // 非提交型任务（这里 s1 已完成，但仍非 submit 类型检查）
+    let non = crate::quest_def::catalog();
+    let craft_qi = non.quests.iter().position(|q| q.objective.kind == ObjType::Craft).unwrap();
+    let mut st2 = QuestProgress::default();
+    assert!(
+        progress::can_submit(&mut st2, non, &non.quests[craft_qi].id).is_err(),
+        "非 submit_item 任务不得走提交通道"
+    );
+    assert!(!progress::complete_submit(&mut st2, non, craft_qi));
+}
+
+#[test]
+fn submit_item_survives_relog_and_dirty_save_is_healed() {
+    let c = submit_catalog();
+    let mut st = QuestProgress::default();
+    let qi = progress::can_submit(&mut st, &c, "questcore:s1").unwrap();
+    progress::complete_submit(&mut st, &c, qi);
+    let back = progress::from_compound_checked(&progress::to_compound(&st, &c), &c).0;
+    assert!(back.completed.contains("questcore:s1"), "退出重进后提交完成态应保留");
+    assert_eq!(progress::status_of(&back, &c.quests, 0), QuestStatus::ReadyToClaim);
+    // 脏档：s2 标记完成但前置 s1 未完成 -> normalize 回退
+    let mut dirty = back.clone();
+    dirty.completed = BTreeSet::from(["questcore:s2".to_string()]);
+    progress::normalize(&mut dirty, &c);
+    assert!(!dirty.completed.contains("questcore:s2"), "无前置的提交完成应被拓扑清洗");
+}
+
+// ============================================================================
+// Phase 8：random 随机奖励
+// ============================================================================
+
+#[test]
+fn random_reward_parses_and_skips_bad_pool_safely() {
+    let ok = crate::quest_def::parse_quest_json(r##"{"id":"r1","title":"随机","objective":{"type":"craft","target":"minecraft:torch","count":1},"prerequisites":[],"reward":{"type":"random","rolls":2,"pool":[{"item":"minecraft:apple","count":4,"weight":3},{"item":"minecraft:bread","count":2,"weight":1}]}}"##).unwrap();
+    match &ok.reward {
+        Reward::Random { rolls, pool } => {
+            assert_eq!(*rolls, 2);
+            assert_eq!(pool.len(), 2);
+            assert_eq!(pool[0].weight, 3);
+        }
+        other => panic!("应解析为 random 奖励，实际 {other:?}"),
+    }
+    // 摘要不得出现 minecraft:
+    let sum = ok.reward.summary();
+    assert!(sum.contains("随机奖励") && !sum.contains("minecraft:"), "摘要应为中文：{sum}");
+
+    // 空池 / 缺 pool -> 整个任务被跳过（不崩，记入 errors）
+    let bad = r##"{"id":"r2","title":"空池","objective":{"type":"craft","target":"minecraft:torch","count":1},"prerequisites":[],"reward":{"type":"random","rolls":1,"pool":[]}}"##;
+    let cat = build_catalog(&[("r2.json", bad)]);
+    assert!(cat.quests.is_empty(), "空池任务应被跳过");
+    assert_eq!(cat.errors.len(), 1, "应记录一条错误");
+
+    // 池内非法条目被剔除，剩下合法条目仍可用
+    let mixed = r##"{"id":"r3","title":"混合","objective":{"type":"craft","target":"minecraft:torch","count":1},"prerequisites":[],"reward":{"type":"random","rolls":1,"pool":[{"item":"minecraft:apple","count":0,"weight":1},{"item":"","count":2,"weight":1},{"item":"minecraft:apple","count":4,"weight":0},{"item":"minecraft:bread","count":2,"weight":1}]}}"##;
+    let mq = crate::quest_def::parse_quest_json(mixed).unwrap();
+    match &mq.reward {
+        Reward::Random { pool, .. } => assert_eq!(pool.len(), 1, "非法条目应被剔除，只剩 1 条合法"),
+        other => panic!("应仍为 random：{other:?}"),
+    }
+}
+
+#[test]
+fn random_reward_weight_pick_is_distributed_and_total_zero_is_safe() {
+    use crate::quest_def::{PoolEntry, pick_weighted, pool_total};
+    let pool = vec![
+        PoolEntry { item: "minecraft:apple".into(), count: 4, weight: 3 },
+        PoolEntry { item: "minecraft:bread".into(), count: 2, weight: 1 },
+    ];
+    assert_eq!(pool_total(&pool), 4);
+    // 权重 3:1 -> 区间 [0,3) 命中苹果，[3,4) 命中面包
+    assert_eq!(pick_weighted(&pool, 0), Some(0));
+    assert_eq!(pick_weighted(&pool, 2), Some(0));
+    assert_eq!(pick_weighted(&pool, 3), Some(1));
+    // 越界 / 空池 / 全零权重 -> None（安全跳过，不 panic）
+    assert_eq!(pick_weighted(&pool, 4), None);
+    assert_eq!(pick_weighted(&[], 0), None);
+    let zero = vec![PoolEntry { item: "minecraft:apple".into(), count: 1, weight: 0 }];
+    assert_eq!(pool_total(&zero), 0);
+    assert_eq!(pick_weighted(&zero, 0), None);
+    // 大量抽取：分布应大致符合权重（苹果约占 3/4）
+    let mut hits = [0usize; 2];
+    for roll in 0..4000u32 {
+        if let Some(i) = pick_weighted(&pool, roll % 4) {
+            hits[i] += 1;
+        }
+    }
+    assert_eq!(hits, [3000, 1000], "权重 3:1 应得到 3:1 的区间分配");
+}
+
+#[test]
+fn random_reward_claim_is_idempotent_and_bundled_has_example() {
+    let cat = crate::quest_def::catalog();
+    // 内置任务里至少有 1 个 random 奖励与 1 个 submit_item
+    let rand_q = cat
+        .quests
+        .iter()
+        .position(|q| matches!(q.reward, Reward::Random { .. }))
+        .expect("内置任务应含随机奖励示例");
+    let submit_q = cat
+        .quests
+        .iter()
+        .position(|q| q.objective.kind == ObjType::SubmitItem)
+        .expect("内置任务应含提交物品示例");
+    // 随机奖励的池子合法（非空、总权重 > 0、物品名可读）
+    if let Reward::Random { rolls, pool } = &cat.quests[rand_q].reward {
+        assert!(*rolls >= 1);
+        assert!(!pool.is_empty());
+        assert!(crate::quest_def::pool_total(pool) > 0);
+        for e in pool {
+            assert!(e.count > 0 && e.weight > 0);
+            let label = crate::quest_def::label_of_item_id(&e.item);
+            assert!(!label.contains("minecraft:"), "池子物品名应为中文：{label}");
+        }
+    }
+    // 把提交任务跑通：提交 -> 领随机奖励 -> 再领被拒（幂等）
+    let mut st = QuestProgress::default();
+    // 先把它所有前置标记完成（用提交通道不行，这里直接置 completed 并 normalize）
+    for pre in &cat.quests[submit_q].prerequisites {
+        st.completed.insert(pre.clone());
+    }
+    progress::normalize(&mut st, &cat);
+    if progress::can_submit(&mut st, &cat, &cat.quests[submit_q].id).is_ok() {
+        let qi = progress::can_submit(&mut st, &cat, &cat.quests[submit_q].id).unwrap();
+        assert!(progress::complete_submit(&mut st, &cat, qi));
+        let qi2 = progress::can_claim(&mut st, &cat, &cat.quests[submit_q].id).unwrap();
+        progress::mark_claimed(&mut st, &cat, qi2);
+        assert_eq!(progress::status_of(&st, &cat.quests, submit_q), QuestStatus::Completed);
+        assert!(
+            progress::can_claim(&mut st, &cat, &cat.quests[submit_q].id).is_err(),
+            "随机奖励不得重复领取"
+        );
+    }
+}

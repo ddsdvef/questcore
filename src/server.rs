@@ -49,14 +49,20 @@ fn referenced_tags_for(kind: ObjType) -> &'static [String] {
     static BLOCK_TAGS: OnceLock<Vec<String>> = OnceLock::new();
     static ENTITY_TAGS: OnceLock<Vec<String>> = OnceLock::new();
     let cell = match kind {
-        ObjType::Craft => &ITEM_TAGS,
+        ObjType::Craft | ObjType::SubmitItem => &ITEM_TAGS,
         ObjType::Break => &BLOCK_TAGS,
         ObjType::Kill => &ENTITY_TAGS,
     };
     cell.get_or_init(|| {
         let mut out = BTreeSet::new();
         for q in &catalog().quests {
-            if q.objective.kind != kind {
+            let same_area = match kind {
+                ObjType::Craft | ObjType::SubmitItem => {
+                    matches!(q.objective.kind, ObjType::Craft | ObjType::SubmitItem)
+                }
+                other => q.objective.kind == other,
+            };
+            if !same_area {
                 continue;
             }
             for token in q.objective.target.split('|') {
@@ -282,32 +288,200 @@ pub fn cmd_untrack(host: &mut dyn ServerHost, player: PlayerRef) -> String {
     "[任务] 已取消追踪（当前没有追踪任务时 HUD 不显示）".to_string()
 }
 
+/// 随机奖励用的伪随机种子：时间 + 玩家 uuid 混洗，避免每次登录同序。
+fn rng_seed(uuid: u128) -> i64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let mix = nanos ^ (uuid as u64).rotate_left(17) ^ ((uuid >> 64) as u64);
+    (mix as i64).wrapping_mul(0x2545F4914F6CDD1D) ^ 0x5DEECE66D
+}
+
+/// 发放一次随机奖励：按权重抽 `rolls` 次，逐个 give。
+/// 返回面向玩家的中文结果（如「苹果 x4」）；池子坏掉/物品全不存在时返回 Err（不标已领）。
+fn grant_random_reward(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    rolls: u32,
+    pool: &[crate::quest_def::PoolEntry],
+) -> Result<String, String> {
+    use mod_api::{LegacyRandomSource, RandomSource};
+    let total = crate::quest_def::pool_total(pool);
+    if total == 0 {
+        log::warn!(target: "questcore", "random reward skipped: empty or zero-weight pool for player {}", player.uuid());
+        return Err("随机奖励池为空，无法发放".to_string());
+    }
+    let mut rng = LegacyRandomSource::new(rng_seed(player.uuid()));
+    let mut got: Vec<String> = Vec::new();
+    for _ in 0..rolls.max(1) {
+        let bound = total.min(i32::MAX as u32) as i32;
+        let roll = rng.next_int_bound(bound.max(1)).max(0) as u32;
+        let Some(idx) = crate::quest_def::pick_weighted(pool, roll) else {
+            log::warn!(target: "questcore", "random reward roll {roll}/{total} hit nothing; skipped");
+            continue;
+        };
+        let entry = &pool[idx];
+        let ok_item = Identifier::parse(&entry.item)
+            .ok()
+            .and_then(|id| host.item_key(&id))
+            .is_some();
+        if !ok_item {
+            log::warn!(target: "questcore", "random reward entry item '{}' unknown; skipped", entry.item);
+            continue;
+        }
+        if run_as(host, player, &format!("give @s {} {}", entry.item, entry.count)) {
+            got.push(format!(
+                "{} x{}",
+                crate::quest_def::label_of_item_id(&entry.item),
+                entry.count
+            ));
+        } else {
+            log::warn!(target: "questcore", "random reward give failed for '{}' x{}", entry.item, entry.count);
+        }
+    }
+    if got.is_empty() {
+        return Err("随机奖励发放失败（池内物品都无法发放）".to_string());
+    }
+    Ok(got.join("、"))
+}
+
 pub fn cmd_claim(host: &mut dyn ServerHost, player: PlayerRef, raw_id: &str) -> Result<String, String> {
     let mut st = state_get(host, player.uuid()).ok_or("进度附件未就绪")?;
     let qi = progress::can_claim(&mut st, catalog(), raw_id)?;
     let q = &catalog().quests[qi];
-    let reward_summary = q.reward.summary();
+    let reward = q.reward.clone();
+    let title = q.title.clone();
 
     // 服务端发放奖励：物品用玩家身份执行 give，经验走 PlayerRef::give_experience_points
-    match &q.reward {
+    let reward_summary = match &reward {
         crate::quest_def::Reward::Item { item, count } => {
             let ok = run_as(host, player, &format!("give @s {item} {count}"));
             if !ok {
-                return Err(format!("发放奖励失败（物品 {item} 不存在？）"));
+                return Err(format!(
+                    "发放奖励失败（物品 {} 不存在？）",
+                    crate::quest_def::label_of_item_id(item)
+                ));
             }
+            format!("{} x{count}", crate::quest_def::label_of_item_id(item))
         }
         crate::quest_def::Reward::Xp { count } => {
             let ok = player.give_experience_points(host, *count);
             if !ok {
                 return Err(format!("发放经验奖励失败（+{count}）"));
             }
+            format!("经验值 +{count}")
         }
-    }
+        crate::quest_def::Reward::Random { rolls, pool } => {
+            let got = grant_random_reward(host, player, *rolls, pool)?;
+            let summary = format!("已领取随机奖励：{got}");
+            let _ = player.action_bar(host, Text::literal(format!("§a{summary}")));
+            progress::mark_claimed(&mut st, catalog(), qi);
+            commit_state(host, player.uuid(), st);
+            return Ok(format!("[任务] 已领取「{title}」随机奖励：{got}"));
+        }
+    };
 
     progress::mark_claimed(&mut st, catalog(), qi);
     commit_state(host, player.uuid(), st);
     let _ = player.action_bar(host, Text::literal(format!("§a奖励已到账：{reward_summary}")));
-    Ok(format!("[任务] 已领取「{}」奖励：{}", q.title, reward_summary))
+    Ok(format!("[任务] 已领取「{title}」奖励：{reward_summary}"))
+}
+
+/// 纯逻辑：给定背包格 (slot, item_id, count) 列表，算出要扣哪些格、每格扣多少。
+/// 返回 `None` 表示总数不够（调用方必须拒绝，不扣任何东西）。
+pub fn plan_deduction(
+    stacks: &[(u32, BTreeSet<String>, u32)],
+    target: &str,
+    need: u32,
+) -> Option<Vec<(u32, u32)>> {
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    let mut left = need;
+    for (slot, cands, count) in stacks {
+        if left == 0 {
+            break;
+        }
+        if !target_matches_any(target, cands) {
+            continue;
+        }
+        let take = (*count).min(left);
+        if take > 0 {
+            out.push((*slot, take));
+            left -= take;
+        }
+    }
+    if left > 0 {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// `/quest submit <id>`：校验已解锁未完成 + 背包足够 -> 扣除物品 -> 标记目标达成（可领奖）。
+pub fn cmd_submit(host: &mut dyn ServerHost, player: PlayerRef, raw_id: &str) -> Result<String, String> {
+    let mut st = state_get(host, player.uuid()).ok_or("进度附件未就绪")?;
+    let qi = progress::can_submit(&mut st, catalog(), raw_id)?;
+    let q = &catalog().quests[qi];
+    let target = q.objective.target.clone();
+    let need_total = q.objective.count;
+    let title = q.title.clone();
+    let label = crate::quest_def::label_of_target(&target);
+
+    // 1) 只读扫背包（主背包 0..36），用纯函数规划要扣哪些格
+    let scanned: Vec<(u32, BTreeSet<String>, u32)> = player
+        .with_inventory(host, |view| {
+            view.iter()
+                .filter(|(slot, _)| *slot < 36)
+                .map(|(slot, stack)| (slot, item_candidates(host, stack.item()), stack.count()))
+                .collect()
+        })
+        .ok_or_else(|| "读取背包失败，请稍后再试".to_string())?;
+    let have: u32 = scanned
+        .iter()
+        .filter(|(_, cands, _)| target_matches_any(&target, cands))
+        .map(|(_, _, c)| *c)
+        .sum();
+    let Some(plan) = plan_deduction(&scanned, &target, need_total) else {
+        return Err(format!(
+            "提交失败：{label} 不足（需要 {need_total}，背包只有 {have}）"
+        ));
+    };
+
+    // 2) 扣物品：逐格写回剩余数量（0 -> 清空该格）
+    for (slot, take) in &plan {
+        let Some((_, _, count)) = scanned.iter().find(|(s, _, _)| s == slot) else {
+            return Err("提交失败：背包格丢失".to_string());
+        };
+        let rest = count.saturating_sub(*take);
+        let new_stack = if rest == 0 {
+            None
+        } else {
+            let item_key = player
+                .with_inventory(host, |view| view.get(*slot).map(|s| s.item()))
+                .flatten();
+            let Some(ik) = item_key else {
+                return Err("提交失败：背包格读取失败".to_string());
+            };
+            match ItemStack::new(ik, rest) {
+                Some(s) => Some(s),
+                None => return Err("提交失败：物品数量异常".to_string()),
+            }
+        };
+        if player.set_inventory_slot(host, *slot, new_stack).is_err() {
+            return Err("提交失败：扣除背包物品失败".to_string());
+        }
+    }
+
+    // 3) 标记目标达成（不自动领奖，保持与其它任务一致的手动领奖流程）
+    progress::complete_submit(&mut st, catalog(), qi);
+    commit_state(host, player.uuid(), st);
+    let _ = player.action_bar(
+        host,
+        Text::literal(format!("§a[任务] 已提交：{label} x{need_total}")),
+    );
+    Ok(format!(
+        "[任务] 已提交物品：{label} x{need_total}（「{title}」目标达成，可以领取奖励了）"
+    ))
 }
 
 pub fn cmd_status(host: &mut dyn ServerHost, player: PlayerRef) -> String {

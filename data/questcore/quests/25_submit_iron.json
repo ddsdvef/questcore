@@ -1,0 +1,39 @@
+{
+  "id": "questcore:submit_iron",
+  "group": "第二章 · 猎魔试炼",
+  "chapter": "夜之试炼",
+  "title": "铁器补给",
+  "subtitle": "支线：铁器补给",
+  "short_hint": "熔炼出 3 块铁锭后，在任务详情点「提交物品」交给铁匠。",
+  "description": "铁匠要熔一把新剑。把 3 块铁锭交上去（会从背包扣除），换一份随机补给。",
+  "icon": "minecraft:iron_ingot",
+  "objective": {
+    "type": "submit_item",
+    "target": "minecraft:iron_ingot",
+    "count": 3
+  },
+  "prerequisites": [
+    "questcore:mine_stone"
+  ],
+  "reward": {
+    "type": "random",
+    "rolls": 1,
+    "pool": [
+      {
+        "item": "minecraft:iron_ingot",
+        "count": 2,
+        "weight": 3
+      },
+      {
+        "item": "minecraft:golden_apple",
+        "count": 1,
+        "weight": 1
+      },
+      {
+        "item": "minecraft:arrow",
+        "count": 16,
+        "weight": 2
+      }
+    ]
+  }
+}

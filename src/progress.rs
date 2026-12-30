@@ -305,6 +305,47 @@ pub fn advance(
     changed
 }
 
+/// 提交型任务：物品已由服务端校验并扣除后，直接标记目标达成。
+/// 未解锁 / 已完成 / 非提交型任务返回 false（幂等，重复调用不改变任何东西）。
+pub fn complete_submit(st: &mut QuestProgress, catalog: &QuestCatalog, qi: usize) -> bool {
+    normalize(st, catalog);
+    let Some(q) = catalog.quests.get(qi) else { return false };
+    if q.objective.kind != ObjType::SubmitItem {
+        return false;
+    }
+    if st.completed.contains(&q.id) || !prereqs_all_done(q, &st.completed) {
+        return false;
+    }
+    st.progress.insert(q.id.clone(), q.objective.count);
+    st.completed.insert(q.id.clone());
+    normalize(st, catalog);
+    refresh_synced_view(st, catalog);
+    true
+}
+
+/// 提交型任务的校验：已解锁、未完成。返回 (下标, 需要的物品候选集, 需要数量)。
+pub fn can_submit(
+    st: &mut QuestProgress,
+    catalog: &QuestCatalog,
+    raw_id: &str,
+) -> Result<usize, String> {
+    normalize(st, catalog);
+    let Some(qi) = catalog.find(raw_id) else {
+        return Err(format!("未知任务 id: {raw_id}"));
+    };
+    let q = &catalog.quests[qi];
+    if q.objective.kind != ObjType::SubmitItem {
+        return Err(format!("任务「{}」不是提交物品型任务", q.title));
+    }
+    if st.completed.contains(&q.id) {
+        return Err(format!("任务「{}」已经提交过了", q.title));
+    }
+    if !prereqs_all_done(q, &st.completed) {
+        return Err(format!("任务「{}」尚未解锁", q.title));
+    }
+    Ok(qi)
+}
+
 pub fn can_claim(st: &mut QuestProgress, catalog: &QuestCatalog, raw_id: &str) -> Result<usize, String> {
     normalize(st, catalog);
     let Some(qi) = catalog.find(raw_id) else {
