@@ -44,25 +44,45 @@ fn tell(host: &mut dyn ServerHost, player: PlayerRef, msg: &str) {
     let _ = player.tell(host, Text::literal(msg.to_string()));
 }
 
+/// 目标类型所属的「标签领域」：物品 / 方块 / 实体 / 无。
+/// 同领域的任务共享一张引用标签表（避免 item_tags 的全量遍历开销）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TagArea {
+    Item,
+    Block,
+    Entity,
+    None,
+}
+
+fn tag_area(kind: ObjType) -> TagArea {
+    match kind {
+        ObjType::Craft
+        | ObjType::SubmitItem
+        | ObjType::Smelt
+        | ObjType::Fish
+        | ObjType::Enchant
+        | ObjType::Trade => TagArea::Item,
+        ObjType::Break | ObjType::Place => TagArea::Block,
+        ObjType::Kill | ObjType::Tame => TagArea::Entity,
+        ObjType::Sleep | ObjType::Dimension => TagArea::None,
+    }
+}
+
 fn referenced_tags_for(kind: ObjType) -> &'static [String] {
     static ITEM_TAGS: OnceLock<Vec<String>> = OnceLock::new();
     static BLOCK_TAGS: OnceLock<Vec<String>> = OnceLock::new();
     static ENTITY_TAGS: OnceLock<Vec<String>> = OnceLock::new();
-    let cell = match kind {
-        ObjType::Craft | ObjType::SubmitItem => &ITEM_TAGS,
-        ObjType::Break => &BLOCK_TAGS,
-        ObjType::Kill => &ENTITY_TAGS,
+    let area = tag_area(kind);
+    let cell = match area {
+        TagArea::Item => &ITEM_TAGS,
+        TagArea::Block => &BLOCK_TAGS,
+        TagArea::Entity => &ENTITY_TAGS,
+        TagArea::None => return &[],
     };
     cell.get_or_init(|| {
         let mut out = BTreeSet::new();
         for q in &catalog().quests {
-            let same_area = match kind {
-                ObjType::Craft | ObjType::SubmitItem => {
-                    matches!(q.objective.kind, ObjType::Craft | ObjType::SubmitItem)
-                }
-                other => q.objective.kind == other,
-            };
-            if !same_area {
+            if tag_area(q.objective.kind) != area {
                 continue;
             }
             for token in q.objective.target.split('|') {
@@ -163,7 +183,16 @@ pub fn on_progress_event(
         return;
     }
     commit_state(host, player.uuid(), st.clone());
+    announce_completions(host, player, &st, &before_completed);
+}
 
+/// 新完成的任务逐个播报（action bar + 聊天）。
+fn announce_completions(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    st: &QuestProgress,
+    before_completed: &BTreeSet<String>,
+) {
     for q in &catalog().quests {
         if st.completed.contains(&q.id) && !before_completed.contains(&q.id) {
             let _ = player.action_bar(
@@ -178,6 +207,64 @@ pub fn on_progress_event(
 pub fn on_block_broken(host: &mut dyn ServerHost, player: PlayerRef, block: BlockKey) {
     let c = block_candidates(host, block);
     on_progress_event(host, player.uuid(), ObjType::Break, c, 1);
+}
+
+/// 玩家放置方块（`entity_place` 中 placer 经判定为玩家时调用）。
+pub fn on_block_placed(host: &mut dyn ServerHost, uuid: u128, block: BlockKey, count: u32) {
+    let c = block_candidates(host, block);
+    on_progress_event(host, uuid, ObjType::Place, c, count.max(1));
+}
+
+/// 驯服动物（`animal_tame` 的 tamer）。
+pub fn on_animal_tamed(host: &mut dyn ServerHost, uuid: u128, kind: &str) {
+    let c = entity_candidates(host, kind);
+    on_progress_event(host, uuid, ObjType::Tame, c, 1);
+}
+
+/// 村民 / 流浪商人交易（`trade_with_villager`）：结果物品与商人类型都作为候选，
+/// 目标写 `*`、物品 id 或商人实体 id 都能命中。
+pub fn on_villager_trade(host: &mut dyn ServerHost, uuid: u128, item: ItemKey, kind: &str) {
+    let mut c = item_candidates(host, item);
+    if !kind.is_empty() {
+        c.insert(kind.to_string());
+    }
+    on_progress_event(host, uuid, ObjType::Trade, c, 1);
+}
+
+/// 维度 id 规范化：去空白、转小写、无命名空间补 `minecraft:`。
+pub fn canon_dimension(raw: &str) -> String {
+    let s = raw.trim().to_ascii_lowercase();
+    if s.is_empty() {
+        return s;
+    }
+    if s.contains(':') {
+        s
+    } else {
+        format!("minecraft:{s}")
+    }
+}
+
+/// 跨维度传送落地（`player_changed_dimension`）：每次传送只触发一次，无需节流。
+pub fn on_dimension_changed(host: &mut dyn ServerHost, uuid: u128, to: &str) {
+    let id = canon_dimension(to);
+    if id.is_empty() {
+        return;
+    }
+    let c = BTreeSet::from([id]);
+    on_progress_event(host, uuid, ObjType::Dimension, c, 1);
+}
+
+/// 入睡（`player_bed_leave` 中排除了 `wake_immediately` 后调用）。
+/// `day` 为当前世界天数（`day_time / 24000`）：同一天同一任务只计一次。
+pub fn on_slept(host: &mut dyn ServerHost, uuid: u128, day: i64) {
+    let Some(player) = host.player(uuid) else { return };
+    let Some(mut st) = state_get(host, uuid) else { return };
+    let before_completed: BTreeSet<String> = st.completed.clone();
+    if !progress::advance_sleep(&mut st, catalog(), day) {
+        return;
+    }
+    commit_state(host, player.uuid(), st.clone());
+    announce_completions(host, player, &st, &before_completed);
 }
 
 fn give_book_once(host: &mut dyn ServerHost, player: PlayerRef) {

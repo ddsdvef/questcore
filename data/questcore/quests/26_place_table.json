@@ -1,0 +1,23 @@
+{
+  "id": "questcore:place_table",
+  "group": "第一章 · 新手启程",
+  "chapter": "初入荒野",
+  "title": "安家落户",
+  "subtitle": "支线：安家落户",
+  "short_hint": "把工作台放到地上，安下第一个家。",
+  "description": "工作台做好带在身上可不算数——找块平地，把它放到地上。",
+  "icon": "minecraft:crafting_table",
+  "objective": {
+    "type": "place_block",
+    "target": "minecraft:crafting_table",
+    "count": 1
+  },
+  "prerequisites": [
+    "questcore:build_table"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:torch",
+    "count": 6
+  }
+}

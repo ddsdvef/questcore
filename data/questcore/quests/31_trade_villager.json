@@ -1,0 +1,23 @@
+{
+  "id": "questcore:trade_villager",
+  "group": "第一章 · 新手启程",
+  "chapter": "石器时代",
+  "title": "以物易物",
+  "subtitle": "支线：以物易物",
+  "short_hint": "找村民或流浪商人完成 3 次交易。",
+  "description": "找到村民或流浪商人，完成 3 次交易（换什么都可以）。",
+  "icon": "minecraft:emerald",
+  "objective": {
+    "type": "trade",
+    "target": "*",
+    "count": 3
+  },
+  "prerequisites": [
+    "questcore:craft_sword"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:emerald",
+    "count": 2
+  }
+}

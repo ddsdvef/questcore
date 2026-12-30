@@ -153,7 +153,7 @@ pub(crate) fn open_quest_screen(host: &mut dyn ClientHost) {
         return;
     }
     if host.mod_screen() != Some(SCREEN_ID) {
-        ui::clear_transient_on_open();
+        ui::clear_transient_on_open(setting_bool(&SET_BIG_TEXT, host, false));
         let _ = host.mod_screen_open(SCREEN_ID);
     }
 }
@@ -302,6 +302,93 @@ impl Hooks for QuestCoreMod {
     fn item_crafted(&self, host: &mut dyn ServerHost, event: &mut ItemCraftedEvent<'_>) {
         let count = event.stack.count().max(1);
         server::on_item_event(host, event.player, ObjType::Craft, event.stack.item(), count);
+    }
+
+    /// 熔炼：只在服务端侧计数（客户端预测会重复触发）。
+    fn item_smelted(&self, host: HostSide<'_>, event: &mut ItemSmeltedEvent<'_>) {
+        let HostSide::Server(h) = host else { return };
+        let count = event.amount_removed.max(1);
+        let uuid = event.player.uuid();
+        server::on_item_event(h, uuid, ObjType::Smelt, event.stack.item(), count);
+    }
+
+    /// 钓鱼：`drops` 是本次收竿得到的物品列表（可能为空），逐个累加。
+    fn item_fished(&self, host: &mut dyn ServerHost, event: &mut ItemFishedEvent<'_, '_>) -> Flow {
+        let uuid = event.player;
+        let mut counts: Vec<(ItemKey, u32)> = Vec::new();
+        for stack in event.drops.iter() {
+            let item = stack.item();
+            let n = stack.count().max(1);
+            if let Some(slot) = counts.iter_mut().find(|(k, _)| *k == item) {
+                slot.1 = slot.1.saturating_add(n);
+            } else {
+                counts.push((item, n));
+            }
+        }
+        for (item, n) in counts {
+            server::on_item_event(host, uuid, ObjType::Fish, item, n);
+        }
+        Flow::Continue
+    }
+
+    /// 放置方块：只认 placer 是玩家（用 `entity_uuid` 判定，实体/末影人/雪傀儡不计）。
+    fn entity_place(&self, host: &mut dyn ServerHost, event: &mut EntityPlaceEvent) -> Flow {
+        let Some(placer) = event.placer else { return Flow::Continue };
+        let Some(uuid) = placer.uuid(host) else { return Flow::Continue };
+        if host.player(uuid).is_none() {
+            return Flow::Continue;
+        }
+        let block = event.state.block();
+        // 一次放置事件计 1（床/门等 Multi 放置仍只算一次，避免「放 2 张床」被一次完成）
+        server::on_block_placed(host, uuid, block, 1);
+        Flow::Continue
+    }
+
+    /// 入睡：必须排除 `wake_immediately`（死亡/床丢失/模组强制唤醒），
+    /// 且用世界天数防同一天重复计数。
+    fn player_bed_leave(&self, host: &mut dyn ServerHost, event: &mut PlayerBedLeaveEvent<'_>) {
+        if event.wake_immediately {
+            return;
+        }
+        let uuid = event.player;
+        let Some(player) = host.player(uuid) else { return };
+        let Some(level) = player.level(host) else { return };
+        let Some(day_time) = level.day_time(host) else { return };
+        let day = day_time.div_euclid(24_000);
+        server::on_slept(host, uuid, day);
+    }
+
+    /// 抵达维度：跨维度传送落地时触发一次。
+    fn player_changed_dimension(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut PlayerChangedDimensionEvent<'_>,
+    ) {
+        server::on_dimension_changed(host, event.player, event.to);
+    }
+
+    /// 驯服动物：`tamer` 是玩家 uuid。
+    fn animal_tame(&self, host: &mut dyn ServerHost, event: &mut AnimalTameEvent<'_>) -> Flow {
+        server::on_animal_tamed(host, event.tamer, event.kind);
+        Flow::Continue
+    }
+
+    /// 附魔：`item` 是附魔后的成品，按物品 id 计一次。
+    fn enchant_item(&self, host: &mut dyn ServerHost, event: &mut EnchantItemEvent<'_>) {
+        let item = event.item.item();
+        server::on_item_event(host, event.player, ObjType::Enchant, item, 1);
+    }
+
+    /// 村民 / 流浪商人交易：玩家从 `acting_player()` 取得。
+    fn trade_with_villager(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut TradeWithVillagerEvent<'_>,
+    ) {
+        let Some(player) = host.players().acting_player() else { return };
+        let item = event.offer.result.item();
+        let kind = event.kind;
+        server::on_villager_trade(host, player.uuid(), item, kind);
     }
 
     fn player_destroyed_block(&self, host: HostSide<'_>, event: &mut PlayerDestroyedBlockEvent) {

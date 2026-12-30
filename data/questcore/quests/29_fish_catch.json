@@ -1,0 +1,23 @@
+{
+  "id": "questcore:fish_catch",
+  "group": "第一章 · 新手启程",
+  "chapter": "初入荒野",
+  "title": "临水垂钓",
+  "subtitle": "支线：临水垂钓",
+  "short_hint": "做根钓鱼竿，在水边钓上 3 条渔获。",
+  "description": "找个水塘，用钓鱼竿钓上 3 次渔获（什么鱼都算）。",
+  "icon": "minecraft:fishing_rod",
+  "objective": {
+    "type": "fish",
+    "target": "*",
+    "count": 3
+  },
+  "prerequisites": [
+    "questcore:gather_log"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:salmon",
+    "count": 2
+  }
+}

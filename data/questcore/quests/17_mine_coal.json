@@ -1,11 +1,11 @@
 {
   "id": "questcore:mine_coal",
-  "group": "第三章 · 地下探险",
-  "chapter": "深岩宝藏",
+  "group": "第一章 · 新手启程",
+  "chapter": "石器时代",
   "title": "能源储备",
-  "subtitle": "并行：能源储备",
+  "subtitle": "支线：煤层探采",
   "short_hint": "再挖 6 块煤矿石，照明与熔炼都要用。",
-  "description": "再次深入矿层，破坏 6 块煤矿石，攒足照明与熔炼的燃料。",
+  "description": "深入矿层，破坏 6 块煤矿石，攒足照明与熔炼的燃料。",
   "icon": "minecraft:coal",
   "objective": {
     "type": "break",
@@ -13,7 +13,7 @@
     "count": 6
   },
   "prerequisites": [
-    "questcore:mine_iron"
+    "questcore:craft_pickaxe"
   ],
   "reward": {
     "type": "item",

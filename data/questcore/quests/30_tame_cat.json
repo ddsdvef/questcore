@@ -1,0 +1,22 @@
+{
+  "id": "questcore:tame_cat",
+  "group": "第一章 · 新手启程",
+  "chapter": "初入荒野",
+  "title": "收编猫咪",
+  "subtitle": "支线：收编猫咪",
+  "short_hint": "用刚钓到的鱼驯服一只猫。",
+  "description": "钓鱼剩下的小鱼别扔。在村庄里找到猫，用鱼把它驯服成你的伙伴。",
+  "icon": "minecraft:cod",
+  "objective": {
+    "type": "tame",
+    "target": "minecraft:cat",
+    "count": 1
+  },
+  "prerequisites": [
+    "questcore:fish_catch"
+  ],
+  "reward": {
+    "type": "xp",
+    "count": 30
+  }
+}

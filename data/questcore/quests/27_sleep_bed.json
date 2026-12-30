@@ -1,0 +1,22 @@
+{
+  "id": "questcore:sleep_bed",
+  "group": "第一章 · 新手启程",
+  "chapter": "初入荒野",
+  "title": "夜宿营帐",
+  "subtitle": "支线：夜宿营帐",
+  "short_hint": "做张床，天一黑就睡到天亮（每次天亮只算一次）。",
+  "description": "夜里太危险。做张床，在天黑后躺下睡到天亮，把夜晚交给床。",
+  "icon": "minecraft:red_bed",
+  "objective": {
+    "type": "sleep",
+    "target": "minecraft:overworld",
+    "count": 1
+  },
+  "prerequisites": [
+    "questcore:build_table"
+  ],
+  "reward": {
+    "type": "xp",
+    "count": 20
+  }
+}

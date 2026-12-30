@@ -14,6 +14,22 @@ pub enum ObjType {
     Kill,
     /// 提交物品：背包里凑够 `target`（物品 id 或 `#tag`）的 `count` 个后由 `/quest submit` 扣除。
     SubmitItem,
+    /// 熔炼：从熔炉/高炉/烟熏炉取出成品（`item_smelted`，服务端侧）。
+    Smelt,
+    /// 钓鱼：收竿得到的渔获（`item_fished`，服务端）。
+    Fish,
+    /// 放置方块：玩家放置方块（`entity_place` 中 placer 是玩家，服务端）。
+    Place,
+    /// 入睡：在床上睡到天亮后离床（`player_bed_leave`，排除 `wake_immediately`）。
+    Sleep,
+    /// 抵达维度：跨维度传送落地（`player_changed_dimension`，每次传送只触发一次）。
+    Dimension,
+    /// 驯服动物：`animal_tame` 的 tamer。
+    Tame,
+    /// 附魔：在附魔台完成一次附魔（`enchant_item`）。
+    Enchant,
+    /// 村民/流浪商人交易：`trade_with_villager` 的当前操作玩家。
+    Trade,
 }
 
 impl ObjType {
@@ -23,6 +39,14 @@ impl ObjType {
             Self::Break => "破坏",
             Self::Kill => "击杀",
             Self::SubmitItem => "提交",
+            Self::Smelt => "熔炼",
+            Self::Fish => "钓鱼",
+            Self::Place => "放置",
+            Self::Sleep => "入睡",
+            Self::Dimension => "抵达",
+            Self::Tame => "驯服",
+            Self::Enchant => "附魔",
+            Self::Trade => "交易",
         }
     }
 
@@ -32,8 +56,36 @@ impl ObjType {
             "break" | "destroy" | "player_destroyed_block" => Some(Self::Break),
             "kill" | "living_death" => Some(Self::Kill),
             "submit_item" | "submit" => Some(Self::SubmitItem),
+            "smelt" | "smelt_item" | "item_smelted" => Some(Self::Smelt),
+            "fish" | "fishing" | "item_fished" => Some(Self::Fish),
+            "place" | "place_block" | "entity_place" => Some(Self::Place),
+            "sleep" | "sleep_in_bed" | "player_bed_leave" => Some(Self::Sleep),
+            "dimension" | "changed_dimension" | "player_changed_dimension" => Some(Self::Dimension),
+            "tame" | "tame_animal" | "animal_tame" => Some(Self::Tame),
+            "enchant" | "enchant_item" => Some(Self::Enchant),
+            "trade" | "villager_trade" | "trade_with_villager" => Some(Self::Trade),
             _ => None,
         }
+    }
+
+}
+
+/// 面向玩家的目标名称：`*` 通配与特殊类型（入睡）给出自然中文，其余走 `label_of_target`。
+pub fn objective_label(kind: ObjType, target: &str) -> String {
+    if target.trim() == "*" {
+        return match kind {
+            ObjType::Trade => "任意交易".to_string(),
+            ObjType::Place => "任意方块".to_string(),
+            ObjType::Tame => "任意动物".to_string(),
+            ObjType::Fish => "任意渔获".to_string(),
+            ObjType::Smelt => "任意成品".to_string(),
+            ObjType::Enchant => "任意物品".to_string(),
+            _ => "任意物品".to_string(),
+        };
+    }
+    match kind {
+        ObjType::Sleep => "睡到天亮".to_string(),
+        _ => label_of_target(target),
     }
 }
 
@@ -119,6 +171,9 @@ pub struct Quest {
 /// 目标 id 末尾段 -> 中文短名（用于 HUD 与节点文本）；未知就用末尾段原文。
 pub fn label_of_target(target: &str) -> String {
     let first = target.split('|').next().unwrap_or(target).trim();
+    if first == "*" {
+        return "任意物品".to_string();
+    }
     if let Some(tag) = first.strip_prefix('#') {
         let full = tag.split(':').next().unwrap_or(tag);
         let mut last = tag;
@@ -188,6 +243,48 @@ pub fn label_of_target(target: &str) -> String {
         "oak_fence" => "橡木围栏".to_string(),
         "bow" => "弓".to_string(),
         "stone_sword" => "石剑".to_string(),
+        // —— 新增目标类型用到/可能用到的中文名 ——
+        "bed" => "床".to_string(),
+        "charcoal" => "木炭".to_string(),
+        "cod" => "鳕鱼".to_string(),
+        "salmon" => "鲑鱼".to_string(),
+        "tropical_fish" => "热带鱼".to_string(),
+        "pufferfish" => "河豚".to_string(),
+        "fishing_rod" => "钓鱼竿".to_string(),
+        "the_nether" => "下界".to_string(),
+        "the_end" => "末地".to_string(),
+        "overworld" => "主世界".to_string(),
+        "cat" => "猫".to_string(),
+        "parrot" => "鹦鹉".to_string(),
+        "horse" => "马".to_string(),
+        "donkey" => "驴".to_string(),
+        "mule" => "骡".to_string(),
+        "llama" => "羊驼".to_string(),
+        "villager" => "村民".to_string(),
+        "wandering_trader" => "流浪商人".to_string(),
+        "wheat" => "小麦".to_string(),
+        "raw_iron" => "粗铁".to_string(),
+        "raw_gold" => "粗金".to_string(),
+        "raw_copper" => "粗铜".to_string(),
+        "copper_ingot" => "铜锭".to_string(),
+        "cobblestone" => "圆石".to_string(),
+        "furnace" => "熔炉".to_string(),
+        "glass" => "玻璃".to_string(),
+        "cooked_beef" => "牛排".to_string(),
+        "cooked_porkchop" => "熟猪排".to_string(),
+        "cooked_chicken" => "熟鸡肉".to_string(),
+        "cooked_mutton" => "熟羊肉".to_string(),
+        "baked_potato" => "烤马铃薯".to_string(),
+        "leather" => "皮革".to_string(),
+        "feather" => "羽毛".to_string(),
+        "ink_sac" => "墨囊".to_string(),
+        "enchanting_table" => "附魔台".to_string(),
+        "lapis_lazuli" => "青金石".to_string(),
+        "flint_and_steel" => "打火石".to_string(),
+        "iron_helmet" => "铁头盔".to_string(),
+        "iron_leggings" => "铁护腿".to_string(),
+        "iron_boots" => "铁靴子".to_string(),
+        "shield" => "盾牌".to_string(),
         _ => tail.to_string(),
     }
 }
@@ -200,6 +297,9 @@ pub fn label_of_item_id(item: &str) -> String {
 /// 目标图标可用的物品 id（标签型目标只在已知映射里找一个代表物品；否则 None）。
 pub fn objective_item_id(target: &str) -> Option<String> {
     let first = target.split('|').next().unwrap_or(target).trim();
+    if first == "*" {
+        return None;
+    }
     if first.strip_prefix('#').is_some() {
         let id = first.trim_start_matches('#');
         let full = if id.contains(':') { id.to_string() } else { format!("minecraft:{id}") };
@@ -226,7 +326,7 @@ pub fn objective_line(q: &Quest, cur: u32) -> String {
     format!(
         "{}：{} {}/{}",
         q.objective.kind.word(),
-        label_of_target(&q.objective.target),
+        objective_label(q.objective.kind, &q.objective.target),
         cur,
         q.objective.count
     )
@@ -329,7 +429,11 @@ pub fn parse_quest_value(v: &Value) -> Result<Quest, String> {
     let obj = v.get("objective").ok_or("缺少 objective 对象")?;
     let kind_str = obj.get("type").and_then(Value::as_str).ok_or("objective 缺少 type")?;
     let kind = ObjType::parse(kind_str)
-        .ok_or_else(|| format!("不支持的 objective.type '{kind_str}'（仅支持 craft/break/kill/submit_item）"))?;
+        .ok_or_else(|| {
+            format!(
+                "不支持的 objective.type '{kind_str}'（仅支持 craft/break/kill/submit_item/smelt/fish/place/sleep/dimension/tame/enchant/trade）"
+            )
+        })?;
     let raw_target = obj
         .get("target")
         .and_then(Value::as_str)
@@ -556,6 +660,10 @@ static CATALOG: OnceLock<QuestCatalog> = OnceLock::new();
 /// `hit` 接收 `(token, is_tag)`，返回该 token 是否命中事件侧的真实 id/tag 集合。
 pub fn target_matches_any(target: &str, candidates: &BTreeSet<String>) -> bool {
     target.split('|').map(str::trim).filter(|s| !s.is_empty()).any(|token| {
+        // `*` 通配：任何事件都算命中（用于「任意物品 / 任意交易」类目标）
+        if token == "*" {
+            return true;
+        }
         if let Some(tag) = token.strip_prefix('#') {
             let tag_full = if tag.contains(':') { tag.to_string() } else { format!("minecraft:{tag}") };
             candidates.contains(&format!("#{tag_full}")) || candidates.contains(&tag_full)

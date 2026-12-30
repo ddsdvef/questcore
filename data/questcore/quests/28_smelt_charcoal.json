@@ -1,0 +1,23 @@
+{
+  "id": "questcore:smelt_charcoal",
+  "group": "第一章 · 新手启程",
+  "chapter": "石器时代",
+  "title": "炉火初燃",
+  "subtitle": "支线：炉火初燃",
+  "short_hint": "做个熔炉，用原木烧出 4 块木炭并取出。",
+  "description": "挖到圆石就能做熔炉了。用原木在熔炉里烧 4 块木炭，记得从熔炉里取出来才算数。",
+  "icon": "minecraft:furnace",
+  "objective": {
+    "type": "smelt",
+    "target": "minecraft:charcoal",
+    "count": 4
+  },
+  "prerequisites": [
+    "questcore:mine_stone"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:bread",
+    "count": 3
+  }
+}

@@ -367,12 +367,12 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
 }"###),
     ("17_mine_coal.json", r###"{
   "id": "questcore:mine_coal",
-  "group": "第三章 · 地下探险",
-  "chapter": "深岩宝藏",
+  "group": "第一章 · 新手启程",
+  "chapter": "石器时代",
   "title": "能源储备",
-  "subtitle": "并行：能源储备",
+  "subtitle": "支线：煤层探采",
   "short_hint": "再挖 6 块煤矿石，照明与熔炼都要用。",
-  "description": "再次深入矿层，破坏 6 块煤矿石，攒足照明与熔炼的燃料。",
+  "description": "深入矿层，破坏 6 块煤矿石，攒足照明与熔炼的燃料。",
   "icon": "minecraft:coal",
   "objective": {
     "type": "break",
@@ -380,35 +380,12 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
     "count": 6
   },
   "prerequisites": [
-    "questcore:mine_iron"
+    "questcore:craft_pickaxe"
   ],
   "reward": {
     "type": "item",
     "item": "minecraft:bread",
     "count": 6
-  }
-}"###),
-    ("18_dig_gravel.json", r###"{
-  "id": "questcore:dig_gravel",
-  "group": "第三章 · 地下探险",
-  "chapter": "深岩宝藏",
-  "title": "沙砾淘金",
-  "subtitle": "支线：沙砾淘金",
-  "short_hint": "挖 8 块沙砾，看看能筛出多少燧石。",
-  "description": "地下矿道里常见沙砾堆。破坏 8 块沙砾，收集燧石。",
-  "icon": "minecraft:flint",
-  "objective": {
-    "type": "break",
-    "target": "minecraft:gravel",
-    "count": 8
-  },
-  "prerequisites": [
-    "questcore:mine_iron"
-  ],
-  "reward": {
-    "type": "item",
-    "item": "minecraft:flint",
-    "count": 4
   }
 }"###),
     ("19_craft_iron_pickaxe.json", r###"{
@@ -600,6 +577,187 @@ pub const QUEST_SOURCES: &[(&str, &str)] = &[
         "weight": 2
       }
     ]
+  }
+}"###),
+    ("26_place_table.json", r###"{
+  "id": "questcore:place_table",
+  "group": "第一章 · 新手启程",
+  "chapter": "初入荒野",
+  "title": "安家落户",
+  "subtitle": "支线：安家落户",
+  "short_hint": "把工作台放到地上，安下第一个家。",
+  "description": "工作台做好带在身上可不算数——找块平地，把它放到地上。",
+  "icon": "minecraft:crafting_table",
+  "objective": {
+    "type": "place_block",
+    "target": "minecraft:crafting_table",
+    "count": 1
+  },
+  "prerequisites": [
+    "questcore:build_table"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:torch",
+    "count": 6
+  }
+}"###),
+    ("27_sleep_bed.json", r###"{
+  "id": "questcore:sleep_bed",
+  "group": "第一章 · 新手启程",
+  "chapter": "初入荒野",
+  "title": "夜宿营帐",
+  "subtitle": "支线：夜宿营帐",
+  "short_hint": "做张床，天一黑就睡到天亮（每次天亮只算一次）。",
+  "description": "夜里太危险。做张床，在天黑后躺下睡到天亮，把夜晚交给床。",
+  "icon": "minecraft:red_bed",
+  "objective": {
+    "type": "sleep",
+    "target": "minecraft:overworld",
+    "count": 1
+  },
+  "prerequisites": [
+    "questcore:build_table"
+  ],
+  "reward": {
+    "type": "xp",
+    "count": 20
+  }
+}"###),
+    ("28_smelt_charcoal.json", r###"{
+  "id": "questcore:smelt_charcoal",
+  "group": "第一章 · 新手启程",
+  "chapter": "石器时代",
+  "title": "炉火初燃",
+  "subtitle": "支线：炉火初燃",
+  "short_hint": "做个熔炉，用原木烧出 4 块木炭并取出。",
+  "description": "挖到圆石就能做熔炉了。用原木在熔炉里烧 4 块木炭，记得从熔炉里取出来才算数。",
+  "icon": "minecraft:furnace",
+  "objective": {
+    "type": "smelt",
+    "target": "minecraft:charcoal",
+    "count": 4
+  },
+  "prerequisites": [
+    "questcore:mine_stone"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:bread",
+    "count": 3
+  }
+}"###),
+    ("29_fish_catch.json", r###"{
+  "id": "questcore:fish_catch",
+  "group": "第一章 · 新手启程",
+  "chapter": "初入荒野",
+  "title": "临水垂钓",
+  "subtitle": "支线：临水垂钓",
+  "short_hint": "做根钓鱼竿，在水边钓上 3 条渔获。",
+  "description": "找个水塘，用钓鱼竿钓上 3 次渔获（什么鱼都算）。",
+  "icon": "minecraft:fishing_rod",
+  "objective": {
+    "type": "fish",
+    "target": "*",
+    "count": 3
+  },
+  "prerequisites": [
+    "questcore:gather_log"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:salmon",
+    "count": 2
+  }
+}"###),
+    ("30_tame_cat.json", r###"{
+  "id": "questcore:tame_cat",
+  "group": "第一章 · 新手启程",
+  "chapter": "初入荒野",
+  "title": "收编猫咪",
+  "subtitle": "支线：收编猫咪",
+  "short_hint": "用刚钓到的鱼驯服一只猫。",
+  "description": "钓鱼剩下的小鱼别扔。在村庄里找到猫，用鱼把它驯服成你的伙伴。",
+  "icon": "minecraft:cod",
+  "objective": {
+    "type": "tame",
+    "target": "minecraft:cat",
+    "count": 1
+  },
+  "prerequisites": [
+    "questcore:fish_catch"
+  ],
+  "reward": {
+    "type": "xp",
+    "count": 30
+  }
+}"###),
+    ("31_trade_villager.json", r###"{
+  "id": "questcore:trade_villager",
+  "group": "第一章 · 新手启程",
+  "chapter": "石器时代",
+  "title": "以物易物",
+  "subtitle": "支线：以物易物",
+  "short_hint": "找村民或流浪商人完成 3 次交易。",
+  "description": "找到村民或流浪商人，完成 3 次交易（换什么都可以）。",
+  "icon": "minecraft:emerald",
+  "objective": {
+    "type": "trade",
+    "target": "*",
+    "count": 3
+  },
+  "prerequisites": [
+    "questcore:craft_sword"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:emerald",
+    "count": 2
+  }
+}"###),
+    ("32_nether_enter.json", r###"{
+  "id": "questcore:nether_enter",
+  "group": "第三章 · 地下探险",
+  "chapter": "深岩宝藏",
+  "title": "下界之门",
+  "subtitle": "支线：下界之门",
+  "short_hint": "用黑曜石搭传送门，点燃并进入下界。",
+  "description": "用黑曜石搭一座下界传送门，用打火石点燃后走进去，抵达下界。",
+  "icon": "minecraft:flint_and_steel",
+  "objective": {
+    "type": "dimension",
+    "target": "minecraft:the_nether",
+    "count": 1
+  },
+  "prerequisites": [
+    "questcore:mine_obsidian"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:golden_apple",
+    "count": 2
+  }
+}"###),
+    ("33_enchant_item.json", r###"{
+  "id": "questcore:enchant_item",
+  "group": "第三章 · 地下探险",
+  "chapter": "深岩宝藏",
+  "title": "附魔台前",
+  "subtitle": "支线：附魔台前",
+  "short_hint": "攼够钻石与黑曜石做附魔台，给任意装备附一次魔。",
+  "description": "做一张附魔台，给任意一件物品附一次魔（附什么、附几级都算）。",
+  "icon": "minecraft:enchanting_table",
+  "objective": {
+    "type": "enchant",
+    "target": "*",
+    "count": 1
+  },
+  "prerequisites": [
+    "questcore:mine_diamond"
+  ],
+  "reward": {
+    "type": "xp",
+    "count": 50
   }
 }"###),
 ];

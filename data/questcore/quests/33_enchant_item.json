@@ -1,0 +1,22 @@
+{
+  "id": "questcore:enchant_item",
+  "group": "第三章 · 地下探险",
+  "chapter": "深岩宝藏",
+  "title": "附魔台前",
+  "subtitle": "支线：附魔台前",
+  "short_hint": "攼够钻石与黑曜石做附魔台，给任意装备附一次魔。",
+  "description": "做一张附魔台，给任意一件物品附一次魔（附什么、附几级都算）。",
+  "icon": "minecraft:enchanting_table",
+  "objective": {
+    "type": "enchant",
+    "target": "*",
+    "count": 1
+  },
+  "prerequisites": [
+    "questcore:mine_diamond"
+  ],
+  "reward": {
+    "type": "xp",
+    "count": 50
+  }
+}

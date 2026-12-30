@@ -42,6 +42,9 @@ pub struct QuestProgress {
     pub progress: BTreeMap<String, u32>,
     pub completed: BTreeSet<String>,
     pub rewarded: BTreeSet<String>,
+    /// 「入睡」类任务的防重复记录：任务 id -> 最近一次计数时的天数（`day_time / 24000`）。
+    /// 同一天内只计一次，防止改时间/反复起床刷进度。
+    pub sleep_day: BTreeMap<String, i64>,
     /// 服务端计算并随附件同步/落盘下发的只读视图：任务 id -> (状态码, 当前进度)。
     /// 状态码：0=Locked(未解锁) 1=InProgress(进行中) 2=ReadyToClaim(可领取) 3=Completed(已完成已领)。
     /// 客户端 UI 只读本字段，绝不自行用 prerequisites 推导状态。
@@ -124,13 +127,27 @@ pub fn first_trackable(st: &QuestProgress, quests: &[Quest]) -> Option<usize> {
 /// 返回是否对输入 `st` 做了修改（供服务端判断是否需要写回并 sync）。
 pub fn normalize(st: &mut QuestProgress, catalog: &QuestCatalog) -> bool {
     let before_progress = st.progress.clone();
-    let before_core = (st.tracked_id.clone(), st.progress.clone(), st.completed.clone(), st.rewarded.clone());
+    let before_core = (
+        st.tracked_id.clone(),
+        st.progress.clone(),
+        st.completed.clone(),
+        st.rewarded.clone(),
+        st.sleep_day.clone(),
+    );
     let quests = &catalog.quests;
     let n = quests.len();
 
     let valid: BTreeSet<&str> = quests.iter().map(|q| q.id.as_str()).collect();
     st.progress.retain(|k, v| valid.contains(k.as_str()) && *v > 0);
     st.completed.retain(|k| valid.contains(k.as_str()));
+    // sleep_day 只保留存在的「入睡」任务，避免脏 key 无限增长
+    st.sleep_day.retain(|k, _| {
+        valid.contains(k.as_str())
+            && catalog
+                .find(k)
+                .map(|qi| quests[qi].objective.kind == ObjType::Sleep)
+                .unwrap_or(false)
+    });
 
     // 1) 按拓扑序（前置先处理）计算合法的 completed：只有前置全部合法完成时才承认 completed。
     //    catalog 构建时已剔除循环依赖与未知前置，这里仍做 Kahn 拓扑遍历防御一切输入顺序。
@@ -212,7 +229,13 @@ pub fn normalize(st: &mut QuestProgress, catalog: &QuestCatalog) -> bool {
         }
     }
 
-    let after_core = (st.tracked_id.clone(), st.progress.clone(), st.completed.clone(), st.rewarded.clone());
+    let after_core = (
+        st.tracked_id.clone(),
+        st.progress.clone(),
+        st.completed.clone(),
+        st.rewarded.clone(),
+        st.sleep_day.clone(),
+    );
     refresh_synced_view(st, catalog);
     after_core != before_core
 }
@@ -305,6 +328,60 @@ pub fn advance(
     changed
 }
 
+/// 「入睡」事件推进（仅服务端调用）：`day` 是当前世界天数（`day_time / 24000`）。
+/// 同一天内同一任务只计一次（防止反复起床 / 改时间刷进度）；
+/// 只累加已解锁且未完成的入睡型任务。
+pub fn advance_sleep(st: &mut QuestProgress, catalog: &QuestCatalog, day: i64) -> bool {
+    let fixed_dirty = normalize(st, catalog);
+    let mut changed = fixed_dirty;
+    let mut completed_now: Vec<String> = Vec::new();
+    // 入睡事件的候选 token：主世界（目标写 `minecraft:overworld` 或 `*` 都能命中）
+    let candidates: BTreeSet<String> = BTreeSet::from(["minecraft:overworld".to_string()]);
+    for qi in 0..catalog.quests.len() {
+        let q = &catalog.quests[qi];
+        if q.objective.kind != ObjType::Sleep || st.completed.contains(&q.id) {
+            continue;
+        }
+        if !prereqs_all_done(q, &st.completed) {
+            continue;
+        }
+        if !target_matches_any(&q.objective.target, &candidates) {
+            continue;
+        }
+        if st.sleep_day.get(&q.id).copied() == Some(day) {
+            continue;
+        }
+        st.sleep_day.insert(q.id.clone(), day);
+        let entry = st.progress.entry(q.id.clone()).or_insert(0);
+        let next = entry.saturating_add(1).min(q.objective.count);
+        if next != *entry {
+            *entry = next;
+            changed = true;
+        }
+        if next >= q.objective.count {
+            st.completed.insert(q.id.clone());
+            completed_now.push(q.id.clone());
+            changed = true;
+        }
+    }
+    if changed {
+        if !completed_now.is_empty() {
+            let cur_ok = st
+                .tracked_id
+                .as_deref()
+                .and_then(|t| catalog.find(t))
+                .map(|qi| !st.completed.contains(&catalog.quests[qi].id) && is_unlocked(st, &catalog.quests, qi))
+                .unwrap_or(false);
+            if !cur_ok {
+                st.tracked_id = first_trackable(st, &catalog.quests).map(|qi| catalog.quests[qi].id.clone());
+            }
+        }
+        normalize(st, catalog);
+        refresh_synced_view(st, catalog);
+    }
+    changed
+}
+
 /// 提交型任务：物品已由服务端校验并扣除后，直接标记目标达成。
 /// 未解锁 / 已完成 / 非提交型任务返回 false（幂等，重复调用不改变任何东西）。
 pub fn complete_submit(st: &mut QuestProgress, catalog: &QuestCatalog, qi: usize) -> bool {
@@ -380,7 +457,7 @@ pub fn mark_claimed(st: &mut QuestProgress, catalog: &QuestCatalog, qi: usize) {
 // NBT 编解码（AttachmentCodec 与 AttachmentSyncCodec 共用同一实现）
 // ============================================================================
 
-pub const FORMAT_VERSION: i32 = 2;
+pub const FORMAT_VERSION: i32 = 3;
 
 fn tag_str(s: &str) -> Tag {
     Tag::String(s.into())
@@ -430,8 +507,17 @@ pub fn to_compound(st: &QuestProgress, catalog: &QuestCatalog) -> Compound {
         })
         .collect();
 
+    let sleep_entries: Vec<Tag> = normalized
+        .sleep_day
+        .iter()
+        .map(|(id, d)| {
+            Tag::compound([("id", tag_str(id)), ("d", Tag::Long(*d))])
+        })
+        .collect();
+
     Compound::from([
         ("v".into(), Tag::Int(FORMAT_VERSION)),
+        ("sleep_day".into(), Tag::List(sleep_entries)),
         ("book_given".into(), Tag::Int(if normalized.book_given { 1 } else { 0 })),
         ("tracked_id".into(), tag_str(&tracked)),
         ("progress".into(), Tag::List(entries)),
@@ -598,6 +684,31 @@ pub fn from_compound_checked(c: &Compound, catalog: &QuestCatalog) -> (QuestProg
         Some(_) => {
             warnings.push("存档字段 progress 不是列表，结构无法识别，已清空全部进度回退并 normalize".to_string());
         }
+    }
+
+    // sleep_day：任务 id -> 天数（Long）；缺字段（旧档）视为空，不报警
+    if let Some(Tag::List(items)) = c.get(&"sleep_day".into()) {
+        for item in items {
+            if let Tag::Compound(ec) = item {
+                if let Some(raw_id) = get_string(ec, "id") {
+                    let id = canon_id(&raw_id);
+                    let day = match ec.get(&"d".into()) {
+                        Some(Tag::Long(v)) => Some(*v),
+                        Some(Tag::Int(v)) => Some(i64::from(*v)),
+                        _ => None,
+                    };
+                    if let Some(day) = day {
+                        if catalog.by_id.contains_key(&id) {
+                            st.sleep_day.insert(id, day);
+                        }
+                    } else {
+                        warnings.push("sleep_day 条目缺少整数天数 d，已跳过".to_string());
+                    }
+                }
+            }
+        }
+    } else if c.get(&"sleep_day".into()).is_some() {
+        warnings.push("存档字段 sleep_day 不是列表，已忽略并重算".to_string());
     }
 
     // 额外防御：unlocked 里若存在非法任务 id 且不在 completed 中，仅记录一条 WARN（状态仍由 completed 决定）

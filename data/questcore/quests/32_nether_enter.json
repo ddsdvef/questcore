@@ -1,0 +1,23 @@
+{
+  "id": "questcore:nether_enter",
+  "group": "第三章 · 地下探险",
+  "chapter": "深岩宝藏",
+  "title": "下界之门",
+  "subtitle": "支线：下界之门",
+  "short_hint": "用黑曜石搭传送门，点燃并进入下界。",
+  "description": "用黑曜石搭一座下界传送门，用打火石点燃后走进去，抵达下界。",
+  "icon": "minecraft:flint_and_steel",
+  "objective": {
+    "type": "dimension",
+    "target": "minecraft:the_nether",
+    "count": 1
+  },
+  "prerequisites": [
+    "questcore:mine_obsidian"
+  ],
+  "reward": {
+    "type": "item",
+    "item": "minecraft:golden_apple",
+    "count": 2
+  }
+}

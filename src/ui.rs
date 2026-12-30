@@ -29,7 +29,7 @@ use mod_api::{ClientHost, DrawContext, Identifier};
 
 use crate::progress::{QuestProgress, QuestStatus, status_from_code};
 use crate::quest_def::{
-    ObjType, Quest, QuestCatalog, Reward, catalog, headline, label_of_item_id, label_of_target,
+    ObjType, Quest, QuestCatalog, Reward, catalog, headline, label_of_item_id, objective_label,
     quest_icon_id,
 };
 
@@ -37,6 +37,8 @@ pub const DRAG_THRESHOLD: f32 = 7.0;
 pub const BANNER_TICKS: u32 = 50; // 20 tick/s -> 50 tick = 2.5 秒
 /// 滚轮 / 触摸滑动每 1.0 单位 scroll 的平移像素（再乘 `scroll_sensitivity`）。
 pub const PAN_SCROLL_STEP: f32 = 34.0;
+/// 四向平移按钮每次点击的平移像素（再乘 `scroll_sensitivity`）。
+pub const PAN_BTN_STEP: f32 = 32.0;
 /// 顶部安全区基础高度（ts=1）：实机测得上排原生按钮（左上 H/... 与右上 Back）下沿约在 40px，
 /// 取 42px 让任务书面板/侧栏/画布整体从按钮下方开始，标题居中放在这段安全区里。
 /// 注意：HUD 仍在右上 y=6（`hud::HUD_TOP_Y`），与这里的安全区是两套东西，互不影响。
@@ -88,6 +90,10 @@ pub enum HitTarget {
     ZoomOut,
     ZoomRes,
     PanCenter,
+    PanUp,
+    PanDown,
+    PanLeft,
+    PanRight,
     GroupHdr(usize),
     ChapterRow(usize),
     Node(usize),
@@ -144,8 +150,12 @@ pub struct Layout {
     pub zoom_in: [f32; 4],
     pub zoom_out: [f32; 4],
     pub zoom_res: [f32; 4],
-    /// 画布左下角唯一的「回中」按钮（◎）。
+    /// 画布左下角十字平移按钮：↑ ↓ ← → 与中心「回中」◎。
     pub pan_center: [f32; 4],
+    pub pan_up: [f32; 4],
+    pub pan_down: [f32; 4],
+    pub pan_left: [f32; 4],
+    pub pan_right: [f32; 4],
     pub side_toggle: [f32; 4],
     pub hud_toggle: [f32; 4],
     pub detail_btn: [f32; 4],
@@ -549,11 +559,22 @@ pub fn compute_layout(sw: f32, sh: f32, big: bool, cat: &QuestCatalog, st: &UiSt
     let zoom_in = [zoom_res[0] - zb - 2.0, zy, zb, zb];
     let zoom_out = [zoom_in[0] - zb - 2.0, zy, zb, zb];
 
-    // 主区左下角「回中」按钮（◎，唯一保留的平移类按钮；方向平移交给滑动/滚轮）
-    let pb = 20.0 * ts;
+    // 主区左下角十字平移按钮：↑（上）←（左）◎（回中）→（右）↓（下），紧凑排布不挡节点
+    let pb = 18.0 * ts;
+    let pg = 2.0 * ts;
     let px0 = main[0] + 4.0;
-    let py0 = (main[1] + main[3] - pb - 4.0).max(main[1] + 2.0);
-    let pan_center = [px0, py0, pb, pb];
+    let py_bottom = (main[1] + main[3] - 4.0).max(main[1] + 2.0);
+    let col_l = px0;
+    let col_m = px0 + pb + pg;
+    let col_r = px0 + (pb + pg) * 2.0;
+    let row_t = (py_bottom - (pb * 3.0 + pg * 2.0)).max(main[1] + 2.0);
+    let row_m = row_t + pb + pg;
+    let row_b = row_m + pb + pg;
+    let pan_up = [col_m, row_t, pb, pb];
+    let pan_left = [col_l, row_m, pb, pb];
+    let pan_center = [col_m, row_m, pb, pb];
+    let pan_right = [col_r, row_m, pb, pb];
+    let pan_down = [col_m, row_b, pb, pb];
 
     // 底栏按钮：侧边栏折叠 / 详情 / HUD 折叠
     let sb_w = 54.0 * ts;
@@ -619,6 +640,10 @@ pub fn compute_layout(sw: f32, sh: f32, big: bool, cat: &QuestCatalog, st: &UiSt
         zoom_out,
         zoom_res,
         pan_center,
+        pan_up,
+        pan_down,
+        pan_left,
+        pan_right,
         side_toggle,
         hud_toggle,
         detail_btn,
@@ -669,6 +694,18 @@ pub fn hit_test(l: &Layout, p: [f32; 2]) -> Option<HitTarget> {
     }
     if in_rect(l.zoom_res, p) {
         return Some(HitTarget::ZoomRes);
+    }
+    if in_rect(l.pan_up, p) {
+        return Some(HitTarget::PanUp);
+    }
+    if in_rect(l.pan_down, p) {
+        return Some(HitTarget::PanDown);
+    }
+    if in_rect(l.pan_left, p) {
+        return Some(HitTarget::PanLeft);
+    }
+    if in_rect(l.pan_right, p) {
+        return Some(HitTarget::PanRight);
     }
     if in_rect(l.pan_center, p) {
         return Some(HitTarget::PanCenter);
@@ -741,6 +778,8 @@ pub struct UiState {
     /// 在自动居中基准之上的用户平移偏移；`[0,0]` = 居中。
     pub pan: [f32; 2],
     pub zoom: f32,
+    /// 最近一次从设置读到的 `scroll_sensitivity`（方向按钮步长乘它）。
+    pub pan_sens: f32,
     pub down: Option<DownCandidate>,
     pub last_size: [f32; 2],
     pub banner: Option<Banner>,
@@ -759,6 +798,7 @@ impl Default for UiState {
             popup_qi: None,
             pan: [0.0, 0.0],
             zoom: 1.0,
+            pan_sens: 1.0,
             down: None,
             last_size: [555.0, 256.0],
             banner: None,
@@ -883,6 +923,7 @@ impl UiState {
         sens: f32,
     ) -> bool {
         let l = self.layout(cat, big);
+        self.pan_sens = sens;
         // 兜底：触摸拖动前没收到 press（down=None）时，主区内直接按 delta 平移；
         // 落在按钮/底栏上不平移，也绝不弹详情、不误触按钮。
         if self.down.is_none() {
@@ -893,6 +934,10 @@ impl UiState {
                         | HitTarget::ZoomOut
                         | HitTarget::ZoomRes
                         | HitTarget::PanCenter
+                        | HitTarget::PanUp
+                        | HitTarget::PanDown
+                        | HitTarget::PanLeft
+                        | HitTarget::PanRight
                         | HitTarget::SideToggle
                         | HitTarget::HudToggle
                         | HitTarget::Details
@@ -973,6 +1018,7 @@ impl UiState {
         sens: f32,
     ) -> bool {
         let l = self.layout(cat, big);
+        self.pan_sens = sens;
         if let Some(down) = &mut self.down {
             down.max_disp = down.max_disp.max(DRAG_THRESHOLD);
             down.cancelled = true;
@@ -1108,6 +1154,25 @@ impl UiState {
                 self.pan = [0.0, 0.0];
                 (true, None)
             }
+            // 四向平移按钮：每次点击按固定步长（乘 scroll_sensitivity）平移 pan。
+            // 方向语义：箭头 = 视口移动方向（看向哪边），内容向反方向移动，
+            // 与拖动/滑动一致（向上看 -> 内容下移 -> pan.y 增大）。
+            HitTarget::PanUp => {
+                self.pan[1] += PAN_BTN_STEP * self.pan_sens.max(0.1);
+                (true, None)
+            }
+            HitTarget::PanDown => {
+                self.pan[1] -= PAN_BTN_STEP * self.pan_sens.max(0.1);
+                (true, None)
+            }
+            HitTarget::PanLeft => {
+                self.pan[0] += PAN_BTN_STEP * self.pan_sens.max(0.1);
+                (true, None)
+            }
+            HitTarget::PanRight => {
+                self.pan[0] -= PAN_BTN_STEP * self.pan_sens.max(0.1);
+                (true, None)
+            }
             HitTarget::GroupHdr(gi) => {
                 while self.groups_expanded.len() <= gi {
                     self.groups_expanded.push(true);
@@ -1225,12 +1290,16 @@ pub fn show_server_banner(text: &str, now: u32) {
     }
 }
 
-pub fn clear_transient_on_open() {
+pub fn clear_transient_on_open(big: bool) {
     if let Ok(mut st) = ui_state().lock() {
         st.down = None;
         st.banner = None;
         st.popup_qi = None;
-        st.sync_catalog_defaults(catalog());
+        let cat = catalog();
+        st.sync_catalog_defaults(cat);
+        // 开屏时把当前章节的节点图自动适配到主区内（只缩小不放大），
+        // 否则节点多的章节在 zoom=1 下会跑到主区外。
+        st.zoom = st.fit_zoom(cat, big, st.chapter_idx);
     }
 }
 
@@ -2088,11 +2157,22 @@ pub fn draw_screen(
         }
     });
 
-    // 画布按钮：左下 ◎ 回中，右下 − / 1:1 / + 缩放（方向平移交给滑动/拖动）
+    // 画布按钮：左下 ↑↓←→ + ◎ 回中，右下 − / 1:1 / + 缩放
     let draws_btn = |d: &mut dyn DrawContext, r: [f32; 4], label: &str, hot: bool| {
         draw_panel(d, r, if hot { COL_BTN_GOLD } else { COL_BTN }, COL_PANEL_EDGE);
         draw_centered_text(d, r, label, l.ts * 0.9, COL_TEXT);
     };
+    let arrow_ts = l.ts * 0.78;
+    for (rect, arrow) in [
+        (l.pan_up, "↑"),
+        (l.pan_down, "↓"),
+        (l.pan_left, "←"),
+        (l.pan_right, "→"),
+    ] {
+        let hot = mouse_in(mouse, rect);
+        draw_panel(d, rect, if hot { COL_BTN_GOLD } else { COL_BTN }, COL_PANEL_EDGE);
+        draw_centered_text(d, rect, arrow, arrow_ts, COL_TEXT);
+    }
     draws_btn(d, l.pan_center, "◎", mouse_in(mouse, l.pan_center));
 
     // 缩放按钮（主区右下角）
@@ -2193,7 +2273,7 @@ pub fn draw_screen(
                 let ox = obj_box[0] + 4.0 + obj_icon_sz + 4.0;
                 let ol1 = fit_scaled(
                     d,
-                    &format!("{}：{}", q.objective.kind.word(), label_of_target(&q.objective.target)),
+                    &format!("{}：{}", q.objective.kind.word(), objective_label(q.objective.kind, &q.objective.target)),
                     obj_box[0] + col_w - ox - 3.0,
                     l.ts * 0.85,
                 );
@@ -2343,6 +2423,8 @@ mod tests {
         let mut st = UiState::default();
         st.last_size = [555.0, 256.0];
         st.sync_catalog_defaults(cat);
+        // 与开屏一致：把当前章节自动适配进主区
+        st.zoom = st.fit_zoom(cat, false, st.chapter_idx);
         st
     }
 
@@ -2576,16 +2658,115 @@ mod tests {
     }
 
     #[test]
-    fn only_center_button_remains_and_it_resets_pan() {
+    fn four_way_pan_buttons_exist_compact_and_never_cover_nodes() {
+        let cat = catalog();
+        let mut st = fresh_state(&cat);
+        for big in [false, true] {
+            st.select_chapter(&cat, big, 0);
+            let l0 = st.layout(&cat, big);
+            // 四个方向按钮 + ◎ 都在主区内
+            for (name, r) in [
+                ("↑", l0.pan_up),
+                ("↓", l0.pan_down),
+                ("←", l0.pan_left),
+                ("→", l0.pan_right),
+                ("◎", l0.pan_center),
+            ] {
+                assert!(in_rect(l0.main, center(r)), "{name} 按钮应在主区内");
+                assert!(r[2] > 8.0 && r[3] > 8.0, "{name} 按钮要有可点击面积");
+            }
+            // 十字排布：↑ 在 ◎ 正上方，↓ 在正下方，← 在左，→ 在右，两两不重叠
+            let c = center(l0.pan_center);
+            assert!(center(l0.pan_up)[1] < c[1] && (center(l0.pan_up)[0] - c[0]).abs() < 1.0, "↑ 应在 ◎ 上方");
+            assert!(center(l0.pan_down)[1] > c[1] && (center(l0.pan_down)[0] - c[0]).abs() < 1.0, "↓ 应在 ◎ 下方");
+            assert!(center(l0.pan_left)[0] < c[0] && (center(l0.pan_left)[1] - c[1]).abs() < 1.0, "← 应在 ◎ 左方");
+            assert!(center(l0.pan_right)[0] > c[0] && (center(l0.pan_right)[1] - c[1]).abs() < 1.0, "→ 应在 ◎ 右方");
+            let all = [l0.pan_up, l0.pan_down, l0.pan_left, l0.pan_right, l0.pan_center];
+            for i in 0..all.len() {
+                for j in i + 1..all.len() {
+                    assert!(!rects_intersect(all[i], all[j]), "平移按钮不得互相重叠");
+                }
+            }
+            // 紧凑：整个十字占用的包围盒不超过 70x70
+            let bx0 = all.iter().map(|r| r[0]).fold(f32::MAX, f32::min);
+            let bx1 = all.iter().map(|r| r[0] + r[2]).fold(f32::MIN, f32::max);
+            let by0 = all.iter().map(|r| r[1]).fold(f32::MAX, f32::min);
+            let by1 = all.iter().map(|r| r[1] + r[3]).fold(f32::MIN, f32::max);
+            assert!(bx1 - bx0 <= 70.0 * l0.ts && by1 - by0 <= 70.0 * l0.ts, "十字按钮应紧凑");
+            // 不得覆盖任何章节的任何节点
+            for ci in 0..cat.chapters.len() {
+                st.select_chapter(&cat, big, ci);
+                let l = st.layout(&cat, big);
+                for n in &l.nodes {
+                    for (name, r) in [
+                        ("↑", l.pan_up),
+                        ("↓", l.pan_down),
+                        ("←", l.pan_left),
+                        ("→", l.pan_right),
+                        ("◎", l.pan_center),
+                    ] {
+                        assert!(!rects_intersect(n.cell, r), "{name} 按钮不得覆盖节点（章节 {ci}）");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pan_buttons_shift_pan_by_fixed_step_and_never_open_popup() {
         let cat = catalog();
         let mut st = fresh_state(&cat);
         let l0 = st.layout(&cat, false);
-        // 四向平移按钮已删除：Layout 上只有 pan_center，主区内不再有方向按钮
-        assert!(in_rect(l0.main, center(l0.pan_center)), "◎ 按钮应在主区内");
-        // ◎ 按钮与节点不重叠
-        for n in &l0.nodes {
-            assert!(!rects_intersect(n.cell, l0.pan_center), "◎ 按钮不得覆盖节点");
-        }
+        let step = PAN_BTN_STEP;
+        // ↑：向上看 -> 内容下移 -> pan.y 增大
+        let up = center(l0.pan_up);
+        st.pan = [0.0, 0.0];
+        st.on_press(&cat, false, up);
+        let (_c, eff) = st.on_release(&cat, false, up, 100);
+        assert!(eff.is_none());
+        assert!((st.pan[1] - step).abs() < 0.01, "↑ 应上移 pan.y，实际 {:?}", st.pan);
+        assert!((st.pan[0]).abs() < 0.01);
+        assert!(st.popup_qi.is_none(), "↑ 不得打开弹窗");
+        // ↓：向下看 -> 内容上移
+        let down = center(st.layout(&cat, false).pan_down);
+        st.on_press(&cat, false, down);
+        st.on_release(&cat, false, down, 110);
+        assert!(st.pan[1].abs() < 0.01, "↓ 应抵消 ↑，实际 {:?}", st.pan);
+        // ←：向左看 -> 内容右移 -> pan.x 增大
+        let left = center(st.layout(&cat, false).pan_left);
+        st.on_press(&cat, false, left);
+        st.on_release(&cat, false, left, 120);
+        assert!((st.pan[0] - step).abs() < 0.01, "← 应平移 pan.x，实际 {:?}", st.pan);
+        // →：向右看 -> 内容左移
+        let right = center(st.layout(&cat, false).pan_right);
+        st.on_press(&cat, false, right);
+        st.on_release(&cat, false, right, 130);
+        assert!(st.pan[0].abs() < 0.01, "→ 应抵消 ←，实际 {:?}", st.pan);
+        // 灵敏度：乘 scroll_sensitivity（on_scroll 记录后生效）
+        let main_pt = [l0.main[0] + l0.main[2] * 0.5, l0.main[1] + l0.main[3] * 0.5];
+        st.on_scroll(&cat, false, main_pt, [0.0, 0.0], 2.0);
+        st.pan = [0.0, 0.0];
+        let up2 = center(st.layout(&cat, false).pan_up);
+        st.on_press(&cat, false, up2);
+        st.on_release(&cat, false, up2, 140);
+        assert!((st.pan[1] - step * 2.0).abs() < 0.01, "按钮步长应乘 scroll_sensitivity：{:?}", st.pan);
+        // 按钮上拖动（>7px）不触发平移、不弹窗
+        st.pan = [0.0, 0.0];
+        let up3 = center(st.layout(&cat, false).pan_up);
+        st.on_press(&cat, false, up3);
+        st.on_drag(&cat, false, [up3[0] + 12.0, up3[1]], [12.0, 0.0], 1.0);
+        st.on_release(&cat, false, [up3[0] + 12.0, up3[1]], 150);
+        assert_eq!(st.pan, [0.0, 0.0], "按钮上拖动不得平移也不得误触");
+        assert!(st.popup_qi.is_none());
+        // 拖动兜底（down=None）落在按钮上也不平移
+        st.on_drag(&cat, false, up3, [15.0, 0.0], 1.0);
+        assert_eq!(st.pan, [0.0, 0.0], "兜底拖动落在按钮上不得平移");
+    }
+
+    #[test]
+    fn center_button_resets_pan_to_auto_centered() {
+        let cat = catalog();
+        let mut st = fresh_state(&cat);
         // 非零偏移 -> 点 ◎ 归零
         st.pan = [37.0, -21.0];
         let pc = center(st.layout(&cat, false).pan_center);
@@ -2982,10 +3163,11 @@ mod tests {
         let wx = (mcx - l.main[0] - eff0[0]) / scale0;
         let wy = (mcy - l.main[1] - eff0[1]) / scale0;
         // 点 + 放大：中心世界点保持不动
+        let z0 = st.zoom;
         let zin = center(st.layout(&cat, false).zoom_in);
         st.on_press(&cat, false, zin);
         st.on_release(&cat, false, zin, 500);
-        assert!(st.zoom > 1.0, "+ 按钮应放大");
+        assert!(st.zoom > z0, "+ 按钮应放大：{} -> {}", z0, st.zoom);
         let l2 = st.layout(&cat, false);
         let eff1 = [l2.base_pan[0] + st.pan[0], l2.base_pan[1] + st.pan[1]];
         let scale1 = l2.ts * st.zoom;

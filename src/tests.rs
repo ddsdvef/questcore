@@ -503,3 +503,264 @@ fn random_reward_claim_is_idempotent_and_bundled_has_example() {
         );
     }
 }
+
+// ============================================================================
+// Phase 9：新增任务类型（smelt / fish / place / sleep / dimension / tame / enchant / trade）
+// ============================================================================
+
+fn phase9_catalog() -> QuestCatalog {
+    build_catalog(&[
+        ("p1.json", r##"{"id":"questcore:p1","title":"熔炼","objective":{"type":"smelt","target":"minecraft:charcoal","count":3},"prerequisites":[],"reward":{"type":"xp","count":10}}"##),
+        ("p2.json", r##"{"id":"questcore:p2","title":"钓鱼","objective":{"type":"fish","target":"*","count":2},"prerequisites":["questcore:p1"],"reward":{"type":"xp","count":10}}"##),
+        ("p3.json", r##"{"id":"questcore:p3","title":"放置","objective":{"type":"place_block","target":"minecraft:crafting_table","count":1},"prerequisites":["questcore:p1"],"reward":{"type":"xp","count":10}}"##),
+        ("p4.json", r##"{"id":"questcore:p4","title":"入睡","objective":{"type":"sleep","target":"minecraft:overworld","count":2},"prerequisites":["questcore:p1"],"reward":{"type":"xp","count":10}}"##),
+        ("p5.json", r##"{"id":"questcore:p5","title":"维度","objective":{"type":"dimension","target":"minecraft:the_nether","count":1},"prerequisites":["questcore:p1"],"reward":{"type":"xp","count":10}}"##),
+        ("p6.json", r##"{"id":"questcore:p6","title":"驯服","objective":{"type":"tame","target":"minecraft:wolf","count":1},"prerequisites":["questcore:p1"],"reward":{"type":"xp","count":10}}"##),
+        ("p7.json", r##"{"id":"questcore:p7","title":"附魔","objective":{"type":"enchant","target":"*","count":1},"prerequisites":["questcore:p1"],"reward":{"type":"xp","count":10}}"##),
+        ("p8.json", r##"{"id":"questcore:p8","title":"交易","objective":{"type":"trade","target":"*","count":3},"prerequisites":["questcore:p1"],"reward":{"type":"xp","count":10}}"##),
+    ])
+}
+
+#[test]
+fn new_objective_types_parse_and_keep_old_aliases() {
+    for (s, want) in [
+        ("smelt", ObjType::Smelt),
+        ("smelt_item", ObjType::Smelt),
+        ("item_smelted", ObjType::Smelt),
+        ("fish", ObjType::Fish),
+        ("item_fished", ObjType::Fish),
+        ("place_block", ObjType::Place),
+        ("entity_place", ObjType::Place),
+        ("sleep", ObjType::Sleep),
+        ("player_bed_leave", ObjType::Sleep),
+        ("dimension", ObjType::Dimension),
+        ("player_changed_dimension", ObjType::Dimension),
+        ("tame", ObjType::Tame),
+        ("animal_tame", ObjType::Tame),
+        ("enchant", ObjType::Enchant),
+        ("enchant_item", ObjType::Enchant),
+        ("trade", ObjType::Trade),
+        ("villager_trade", ObjType::Trade),
+        ("craft", ObjType::Craft),
+        ("break", ObjType::Break),
+        ("kill", ObjType::Kill),
+        ("submit_item", ObjType::SubmitItem),
+    ] {
+        assert_eq!(ObjType::parse(s), Some(want), "{s} 应解析为 {want:?}");
+    }
+    assert_eq!(ObjType::parse("nonsense"), None, "未知类型必须返回 None");
+    // 中文 word()
+    assert_eq!(ObjType::Smelt.word(), "熔炼");
+    assert_eq!(ObjType::Fish.word(), "钓鱼");
+    assert_eq!(ObjType::Place.word(), "放置");
+    assert_eq!(ObjType::Sleep.word(), "入睡");
+    assert_eq!(ObjType::Dimension.word(), "抵达");
+    assert_eq!(ObjType::Tame.word(), "驯服");
+    assert_eq!(ObjType::Enchant.word(), "附魔");
+    assert_eq!(ObjType::Trade.word(), "交易");
+    // 旧类型兼容
+    assert_eq!(ObjType::Craft.word(), "合成");
+    assert_eq!(ObjType::SubmitItem.word(), "提交");
+}
+
+#[test]
+fn new_objective_types_parse_json_and_bad_data_is_skipped() {
+    let c = phase9_catalog();
+    assert!(c.errors.is_empty(), "测试目录应零错误：{:?}", c.errors);
+    assert_eq!(c.quests.len(), 8);
+    // 坏 type / 空 target / count=0 均跳过并记日志
+    let bad = vec![
+        ("b1.json", r##"{"id":"b1","title":"x","objective":{"type":"teleport","target":"minecraft:stone","count":1},"reward":{"type":"xp","count":1}}"##),
+        ("b2.json", r##"{"id":"b2","title":"x","objective":{"type":"smelt","target":"  ","count":1},"reward":{"type":"xp","count":1}}"##),
+        ("b3.json", r##"{"id":"b3","title":"x","objective":{"type":"sleep","target":"minecraft:overworld","count":0},"reward":{"type":"xp","count":1}}"##),
+    ];
+    let cb = build_catalog(&bad);
+    assert!(cb.quests.is_empty(), "坏数据不得进入目录");
+    assert_eq!(cb.errors.len(), 3, "每个坏任务都应记录错误");
+    // 通配符 `*` 匹配任意候选；特殊类型的中文目标名不泄漏原始 id
+    let any = BTreeSet::from(["minecraft:cod".to_string()]);
+    assert!(crate::quest_def::target_matches_any("*", &any));
+    assert!(!crate::quest_def::target_matches_any("minecraft:salmon", &any));
+    assert_eq!(crate::quest_def::objective_label(ObjType::Sleep, "minecraft:overworld"), "睡到天亮");
+    assert_eq!(crate::quest_def::objective_label(ObjType::Trade, "*"), "任意交易");
+    assert_eq!(crate::quest_def::objective_label(ObjType::Dimension, "minecraft:the_nether"), "下界");
+    for q in &c.quests {
+        let line = crate::quest_def::objective_line(q, 0);
+        assert!(!line.contains("minecraft:"), "目标文案不得出现原始 id：{line}");
+        assert!(line.contains('/'), "目标文案应含进度：{line}");
+    }
+}
+
+#[test]
+fn new_types_do_not_accumulate_before_unlock_and_unlock_after_prereq() {
+    let c = phase9_catalog();
+    let mut st = QuestProgress::default();
+    // p2..p8 都依赖 p1，未解锁时任何事件都不应累计
+    let fish_c = BTreeSet::from(["minecraft:cod".to_string()]);
+    assert!(!progress::advance(&mut st, &c, ObjType::Fish, &fish_c, 1), "未解锁不得累计");
+    let place_c = BTreeSet::from(["minecraft:crafting_table".to_string()]);
+    assert!(!progress::advance(&mut st, &c, ObjType::Place, &place_c, 1));
+    let dim_c = BTreeSet::from(["minecraft:the_nether".to_string()]);
+    assert!(!progress::advance(&mut st, &c, ObjType::Dimension, &dim_c, 1));
+    assert!(!progress::advance_sleep(&mut st, &c, 3), "未解锁的入睡任务不得累计");
+    assert!(st.progress.is_empty(), "未解锁时不应有任何进度：{:?}", st.progress);
+    // 完成 p1（熔炼 3 个木炭）
+    let coal = BTreeSet::from(["minecraft:charcoal".to_string()]);
+    assert!(progress::advance(&mut st, &c, ObjType::Smelt, &coal, 2));
+    assert_eq!(st.progress.get("questcore:p1").copied(), Some(2), "熔炼应累计数量");
+    assert!(progress::advance(&mut st, &c, ObjType::Smelt, &coal, 5));
+    assert!(st.completed.contains("questcore:p1"), "达到 count 应完成");
+    assert_eq!(st.progress.get("questcore:p1").copied(), None, "完成后进度不再保留");
+    // 解锁后续
+    for id in ["questcore:p2", "questcore:p3", "questcore:p4", "questcore:p5", "questcore:p6", "questcore:p7", "questcore:p8"] {
+        let qi = c.find(id).unwrap();
+        assert_eq!(progress::status_of(&st, &c.quests, qi), QuestStatus::InProgress, "{id} 应已解锁");
+    }
+    // 解锁后各类型都能推进
+    assert!(progress::advance(&mut st, &c, ObjType::Fish, &fish_c, 2));
+    assert!(st.completed.contains("questcore:p2"));
+    assert!(progress::advance(&mut st, &c, ObjType::Place, &place_c, 1));
+    assert!(st.completed.contains("questcore:p3"));
+    assert!(progress::advance(&mut st, &c, ObjType::Dimension, &dim_c, 1));
+    assert!(st.completed.contains("questcore:p5"));
+    let wolf = BTreeSet::from(["minecraft:wolf".to_string()]);
+    assert!(progress::advance(&mut st, &c, ObjType::Tame, &wolf, 1));
+    assert!(st.completed.contains("questcore:p6"));
+    let any = BTreeSet::from(["minecraft:iron_sword".to_string()]);
+    assert!(progress::advance(&mut st, &c, ObjType::Enchant, &any, 1));
+    assert!(st.completed.contains("questcore:p7"));
+    assert!(progress::advance(&mut st, &c, ObjType::Trade, &any, 3));
+    assert!(st.completed.contains("questcore:p8"));
+}
+
+#[test]
+fn sleep_counts_once_per_day_and_same_day_is_rejected() {
+    let c = phase9_catalog();
+    let mut st = QuestProgress::default();
+    st.completed.insert("questcore:p1".to_string());
+    progress::normalize(&mut st, &c);
+    // p4 需要 2 次入睡：同一天反复起床只能计 1 次
+    assert!(progress::advance_sleep(&mut st, &c, 5), "第 5 天第一次入睡应计数");
+    assert_eq!(st.progress.get("questcore:p4").copied(), Some(1));
+    assert!(!progress::advance_sleep(&mut st, &c, 5), "同一天重复起床不得再计数");
+    assert_eq!(st.progress.get("questcore:p4").copied(), Some(1), "同一天进度不应变化");
+    assert_eq!(st.sleep_day.get("questcore:p4").copied(), Some(5));
+    // 换一天（第 6 天）再睡 -> 完成
+    assert!(progress::advance_sleep(&mut st, &c, 6), "第 6 天应再计一次");
+    assert!(st.completed.contains("questcore:p4"));
+    // 完成后再睡不得重复（已完成不再累计）
+    assert!(!progress::advance_sleep(&mut st, &c, 7));
+    // 防改时间：倒退天数也不能同一天重复计数（day 5 已记过，直接跳过）
+    let mut st2 = QuestProgress::default();
+    st2.completed.insert("questcore:p1".to_string());
+    progress::normalize(&mut st2, &c);
+    assert!(progress::advance_sleep(&mut st2, &c, 9));
+    assert!(!progress::advance_sleep(&mut st2, &c, 9), "同一天重复入睡不得刷进度");
+    assert_eq!(progress::advance_sleep(&mut st2, &c, 9), false);
+}
+
+#[test]
+fn sleep_day_persists_across_relog_and_is_cleaned_on_dirty_save() {
+    let c = phase9_catalog();
+    let mut st = QuestProgress::default();
+    st.completed.insert("questcore:p1".to_string());
+    progress::normalize(&mut st, &c);
+    progress::advance_sleep(&mut st, &c, 12);
+    // 编解码往返：sleep_day 保留，重进后同一天仍不重复计数
+    let back = progress::from_compound_checked(&progress::to_compound(&st, &c), &c).0;
+    assert_eq!(back.sleep_day.get("questcore:p4").copied(), Some(12), "sleep_day 应随 NBT 往返");
+    let mut back2 = back.clone();
+    assert!(!progress::advance_sleep(&mut back2, &c, 12), "重进后同一天不得重复计数");
+    // 脏数据：不存在的任务 / 非 sleep 类型的 sleep_day 条目应被清理
+    let mut dirty = back.clone();
+    dirty.sleep_day.insert("questcore:ghost".into(), 1);
+    dirty.sleep_day.insert("questcore:p1".into(), 1);
+    progress::normalize(&mut dirty, &c);
+    assert!(!dirty.sleep_day.contains_key("questcore:ghost"), "不存在的任务应被清理");
+    assert!(!dirty.sleep_day.contains_key("questcore:p1"), "非入睡任务的条目应被清理");
+    assert_eq!(dirty.sleep_day.get("questcore:p4").copied(), Some(12), "合法条目保留");
+    // 旧档（v=2，无 sleep_day 字段）解码为空且不报错
+    let old = mod_api::Compound::from([
+        ("v".into(), mod_api::Tag::Int(2)),
+        ("completed".into(), mod_api::Tag::List(vec![mod_api::Tag::String("questcore:p1".into())])),
+    ]);
+    let (old_st, warns) = progress::from_compound_checked(&old, &c);
+    assert!(old_st.sleep_day.is_empty(), "旧档无 sleep_day 应为空");
+    assert!(warns.is_empty(), "旧档解码不应报警：{:?}", warns);
+}
+
+#[test]
+fn new_types_reward_claim_is_idempotent_and_progress_persists() {
+    let c = phase9_catalog();
+    let mut st = QuestProgress::default();
+    let coal = BTreeSet::from(["minecraft:charcoal".to_string()]);
+    progress::advance(&mut st, &c, ObjType::Smelt, &coal, 3);
+    // 完成 -> 可领取 -> 领取一次 -> 再领被拒
+    let qi = progress::can_claim(&mut st, &c, "questcore:p1").expect("应可领奖");
+    progress::mark_claimed(&mut st, &c, qi);
+    assert_eq!(progress::status_of(&st, &c.quests, 0), QuestStatus::Completed);
+    assert!(progress::can_claim(&mut st, &c, "questcore:p1").is_err(), "奖励不得重复领取");
+    // 进度/完成/领奖态跨存档往返
+    let back = progress::from_compound_checked(&progress::to_compound(&st, &c), &c).0;
+    assert!(back.completed.contains("questcore:p1"));
+    assert!(back.rewarded.contains("questcore:p1"));
+    // 完成后再次收到同类型事件不得改变任何东西
+    let before = back.clone();
+    let mut again = back.clone();
+    assert!(!progress::advance(&mut again, &c, ObjType::Smelt, &coal, 1));
+    assert_eq!(again.completed, before.completed);
+    assert_eq!(again.progress, before.progress);
+}
+
+#[test]
+fn bundled_catalog_contains_all_new_objective_types_and_balanced_chapters() {
+    let cat = crate::quest_def::catalog();
+    assert!(cat.errors.is_empty(), "内置目录应零错误：{:?}", cat.errors);
+    assert_eq!(cat.groups.len(), 3);
+    assert_eq!(cat.chapters.len(), 4);
+    assert!(
+        cat.quests.len() >= 30 && cat.quests.len() <= 35,
+        "内置任务数应在 30~35，实际 {}",
+        cat.quests.len()
+    );
+    for kind in [
+        ObjType::Smelt,
+        ObjType::Fish,
+        ObjType::Place,
+        ObjType::Sleep,
+        ObjType::Dimension,
+        ObjType::Tame,
+        ObjType::Enchant,
+        ObjType::Trade,
+    ] {
+        let n = cat.quests.iter().filter(|q| q.objective.kind == kind).count();
+        assert!(n >= 1, "内置任务应至少含 1 个 {:?} 示例", kind);
+    }
+    // 旧类型仍保留
+    for kind in [ObjType::Craft, ObjType::Break, ObjType::Kill, ObjType::SubmitItem] {
+        assert!(cat.quests.iter().any(|q| q.objective.kind == kind), "旧类型 {:?} 示例不得丢失", kind);
+    }
+    // 章节均衡：每章 6~9 个
+    for (ci, ch) in cat.chapters.iter().enumerate() {
+        let n = cat
+            .quests
+            .iter()
+            .filter(|q| &q.chapter == ch && q.group == cat.chapter_group[ci])
+            .count();
+        assert!(n >= 6 && n <= 9, "章节 {ci}「{ch}」任务数应均衡（6~9），实际 {n}");
+    }
+    // 所有新类型任务都有中文目标文案（无 minecraft: 泄漏）且非空 hint/description
+    for q in &cat.quests {
+        assert!(!q.short_hint.is_empty(), "{} 缺 short_hint", q.id);
+        assert!(!q.description.is_empty(), "{} 缺 description", q.id);
+        let line = crate::quest_def::objective_line(q, 0);
+        assert!(!line.contains("minecraft:"), "{} 目标文案泄漏原始 id：{line}", q.id);
+        let label = crate::quest_def::objective_label(q.objective.kind, &q.objective.target);
+        assert!(!label.is_empty() && !label.contains("minecraft:"), "{} 目标名应为中文：{label}", q.id);
+    }
+    // 每个新类型任务的 reward.summary 也不得泄漏 minecraft:
+    for q in &cat.quests {
+        let s = q.reward.summary();
+        assert!(!s.contains("minecraft:"), "{} 奖励摘要泄漏原始 id：{s}", q.id);
+    }
+}
