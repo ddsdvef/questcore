@@ -14,8 +14,9 @@
 //!   拖动不可靠，因此主画布把 scroll / 触摸滑动直接当作**平移**（不再缩放），方向跟随手指；
 //!   缩放只由右下角 − / 1:1 / + 按钮负责，平移复位只由左下角 ◎ 回中按钮负责。
 //! - 未解锁节点保留物品图标，只在右下角叠小锁徽章（不替换成大锁头）。
-//! - 依赖连线是「运输带/传送带」风格：细底带 + 两侧挡边 + 沿通路方向连续的人字形箭头 + 末端箭头；
-//!   正交折线走线（端口在圆周、内部接缝外伸、转角圆形连接块补缝）；完成绿、追踪金、未完成灰。
+//! - 依赖连线是「运输带/传送带」风格：细底带 + 两侧弱挡边 + 沿通路方向连续的人字形箭头 + 末端箭头；
+//!   **两点直连**（源节点圆周到目标节点圆周，一条直线/斜线，不拐直角、无圆形接头块）；
+//!   完成绿、追踪金、未完成灰。布局间距（24/16）+ 每层按父节点重心排序，保证直连不压节点/文字。
 //! - 领取/追踪命令一律发送**短任务 id**（`craft_planks`），服务端 `canon_id` 自动补 `questcore:`。
 //! - 关闭界面不再放屏幕内按钮：使用启动器原生 Back / Esc（`screen_key_pressed_pre`）。
 //! - DrawContext 没有 circle/line API：圆与圆环用 `fill` 扫描线 + `quad` 扇形近似，线段用 `quad`。
@@ -68,11 +69,15 @@ pub const BELT_DONE: (u32, u32, u32) = (0xFF2B5A38, 0xFF7CE38B, 0xFFB7F5C2);
 pub const BELT_PENDING: (u32, u32, u32) = (0xFF2A3242, 0xFF5A6880, 0xFF8894AA);
 
 /// 世界坐标（zoom=1、ts=1）下的节点单元：圆形节点 + 下方两行文字。
+/// 间距取 24/16（层间/行间）：直连（斜向）传送带需要走廊，旧 16/8 时「夜之试炼」「深岩宝藏」
+/// 两章的斜线会压住同层中间节点的标题/进度文字。24/16 在重心行序下四章全部无冲突。
 const CELL_W: f32 = 64.0;
 const CELL_H: f32 = 72.0;
 const NODE_R: f32 = 23.0;
-const GAP_X: f32 = 16.0;
-const GAP_Y: f32 = 8.0;
+const GAP_X: f32 = 24.0;
+const GAP_Y: f32 = 16.0;
+/// 节点下方标签的最大宽度（世界 px）：保证直连斜线不压到别节点的文字。
+pub const NODE_LABEL_W: f32 = 44.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HitTarget {
@@ -264,15 +269,48 @@ pub fn chapter_world_layout(
     for l in &layers {
         max_layer = max_layer.max(*l);
     }
-    let mut counts: Vec<usize> = vec![0; max_layer + 1];
-    let mut nodes: Vec<WorldNode> = Vec::with_capacity(qis.len());
+    // 每层先按「父节点所在行的重心」排序：让同层的兄弟节点按上游位置排开，
+    // 直连（斜向）传送带就不会横跨同层中间节点而压住它的标题/进度文字。
+    let mut by_layer: Vec<Vec<usize>> = vec![Vec::new(); max_layer + 1];
     for (i, qi) in qis.iter().enumerate() {
         let l = layers.get(i).copied().unwrap_or(0).min(max_layer);
-        let row = counts[l];
-        counts[l] = row + 1;
-        let wx = l as f32 * (CELL_W + GAP_X);
-        let wy = row as f32 * (CELL_H + GAP_Y);
-        nodes.push(WorldNode { qi: *qi, wx, wy });
+        by_layer[l].push(*qi);
+    }
+    for l in 0..=max_layer {
+        if l == 0 {
+            continue;
+        }
+        let mut keyed: Vec<(f32, usize)> = Vec::with_capacity(by_layer[l].len());
+        for (pos, qi) in by_layer[l].iter().enumerate() {
+            let mut sum = 0.0_f32;
+            let mut cnt = 0.0_f32;
+            for p in &cat.quests[*qi].prerequisites {
+                if let Some(pi) = cat.find(p) {
+                    for pl in 0..l {
+                        if let Some(idx) = by_layer[pl].iter().position(|x| *x == pi) {
+                            sum += idx as f32;
+                            cnt += 1.0;
+                        }
+                    }
+                }
+            }
+            let bary = if cnt > 0.0 { sum / cnt } else { pos as f32 };
+            keyed.push((bary, *qi));
+        }
+        keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        by_layer[l] = keyed.into_iter().map(|(_, qi)| qi).collect();
+    }
+    let mut nodes: Vec<WorldNode> = Vec::with_capacity(qis.len());
+    for (l, items) in by_layer.iter().enumerate() {
+        for (row, qi) in items.iter().enumerate() {
+            let wx = l as f32 * (CELL_W + GAP_X);
+            let wy = row as f32 * (CELL_H + GAP_Y);
+            nodes.push(WorldNode {
+                qi: *qi,
+                wx,
+                wy,
+            });
+        }
     }
     let mut edges: Vec<(usize, usize)> = Vec::new();
     for qi in &qis {
@@ -930,16 +968,45 @@ impl UiState {
         true
     }
 
-    /// 切换当前画布章节（侧栏章节行是唯一入口）：重置平移偏移（自动居中）、关闭弹窗。
-    pub fn select_chapter(&mut self, cat: &QuestCatalog, ci: usize) {
+    /// 切换当前画布章节（侧栏章节行是唯一入口）：重置平移偏移（自动居中）、关闭弹窗，
+    /// 并把该章节的节点图自动适配到主区内（zoom 只在超过主区时缩小，不放大）。
+    pub fn select_chapter(&mut self, cat: &QuestCatalog, big: bool, ci: usize) {
         if ci >= cat.chapters.len() {
             return;
         }
         self.chapter_idx = ci;
         self.pan = [0.0, 0.0];
+        self.zoom = self.fit_zoom(cat, big, ci);
         self.popup_qi = None;
         let inds = chapter_quest_indices(cat, ci);
         self.selected_qi = inds.first().copied().unwrap_or(self.selected_qi);
+    }
+
+    /// 章节默认缩放：把该章节的节点图整体放进主区（留 6px 边），上限 1.0（只缩小不放大）。
+    /// 直连斜线需要更大间距（24/16），大章节在 zoom=1 下会超出主区，故切章时自动适配。
+    pub fn fit_zoom(&self, cat: &QuestCatalog, big: bool, ci: usize) -> f32 {
+        let ts = if big { 1.22 } else { 1.0 };
+        let l = compute_layout(self.last_size[0], self.last_size[1], big, cat, self);
+        let (world, _) = chapter_world_layout(cat, ci);
+        if world.is_empty() {
+            return 1.0;
+        }
+        let mut min_x = f32::MAX;
+        let mut min_y = f32::MAX;
+        let mut max_x = f32::MIN;
+        let mut max_y = f32::MIN;
+        for w in &world {
+            min_x = min_x.min(w.wx);
+            min_y = min_y.min(w.wy);
+            max_x = max_x.max(w.wx + CELL_W);
+            max_y = max_y.max(w.wy + CELL_H);
+        }
+        let bw = (max_x - min_x).max(1.0);
+        let bh = (max_y - min_y).max(1.0);
+        let avail_w = (l.main[2] - 12.0).max(40.0) / ts;
+        let avail_h = (l.main[3] - 12.0).max(40.0) / ts;
+        let fit = (avail_w / bw).min(avail_h / bh).min(1.0);
+        fit.clamp(0.5, 1.0)
     }
 
     pub fn on_release(
@@ -1010,7 +1077,7 @@ impl UiState {
             HitTarget::ChapterRow(ci) => {
                 // 章节行是切换画布的唯一入口：只切画布，绝不弹详情弹窗。
                 let name = cat.chapters.get(ci).cloned().unwrap_or_default();
-                self.select_chapter(cat, ci);
+                self.select_chapter(cat, big, ci);
                 self.push_banner(format!("已切换到章节：{name}"), true, now);
                 (true, None)
             }
@@ -1373,13 +1440,34 @@ pub fn arrow_head(d: &mut dyn DrawContext, tip: [f32; 2], dir: [f32; 2], size: f
     );
 }
 
-/// 节点右侧/左侧端口：从节点外圈边缘开始（不穿进节点内部）。
-pub fn node_port_right(center: [f32; 2], radius: f32) -> [f32; 2] {
-    [center[0] + radius, center[1]]
+/// 两点直连端口：按两节点连线方向，在两圆周边缘取点（不进圆内）。
+/// 返回 `(源端口, 目标端口)`；同层水平连接时退化为左右正对端口。
+pub fn direct_ports(a: [f32; 2], b: [f32; 2], ra: f32, rb: f32) -> ([f32; 2], [f32; 2]) {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let len = dx.hypot(dy);
+    if len <= 0.01 {
+        return ([a[0] + ra, a[1]], [b[0] - rb, b[1]]);
+    }
+    let ux = dx / len;
+    let uy = dy / len;
+    (
+        [a[0] + ux * ra, a[1] + uy * ra],
+        [b[0] - ux * rb, b[1] - uy * rb],
+    )
 }
 
-pub fn node_port_left(center: [f32; 2], radius: f32) -> [f32; 2] {
-    [center[0] - radius, center[1]]
+/// 直连路径：源端口 -> 目标端口前留出末端箭头位置，**永远单段**（水平/竖直/斜向都一条直线）。
+pub fn belt_route(start: [f32; 2], end_port: [f32; 2], arrow: f32) -> Vec<([f32; 2], [f32; 2])> {
+    let dx = end_port[0] - start[0];
+    let dy = end_port[1] - start[1];
+    let len = dx.hypot(dy);
+    let end = if len <= 0.01 {
+        end_port
+    } else {
+        [end_port[0] - dx / len * arrow, end_port[1] - dy / len * arrow]
+    };
+    vec![(start, end)]
 }
 
 /// 运输带一段：底带 + 两侧挡边 + 沿通路方向连续的人字形箭头
@@ -1453,46 +1541,10 @@ pub fn belt_segment(
     n
 }
 
-/// 正交折线路径（源端口 -> 横向 -> 纵向 -> 目标端口前留出箭头位置）。
-/// 返回的相邻线段端点严格首尾相接（同一顶点），因此转角处天然连续。
-pub fn belt_route(start: [f32; 2], end_port: [f32; 2], arrow: f32) -> Vec<([f32; 2], [f32; 2])> {
-    let end = [end_port[0] - arrow, end_port[1]];
-    let mut segs = Vec::new();
-    if (end[0] - start[0]).abs() < 1.0 || (end[1] - start[1]).abs() < 1.0 {
-        segs.push((start, end));
-    } else {
-        let midx = if end[0] >= start[0] {
-            (start[0] + end[0]) * 0.5
-        } else {
-            start[0] + 14.0
-        };
-        segs.push((start, [midx, start[1]]));
-        segs.push(([midx, start[1]], [midx, end[1]]));
-        segs.push(([midx, end[1]], end));
-    }
-    segs
-}
-
-/// 折线的内部转角顶点（首尾端口之外的顶点），用于画共用的转角连接块。
-pub fn belt_corners(segs: &[([f32; 2], [f32; 2])]) -> Vec<[f32; 2]> {
-    let mut out = Vec::new();
-    for i in 0..segs.len().saturating_sub(1) {
-        out.push(segs[i].1);
-    }
-    out
-}
-
-/// 转角连接块：圆形补块（带体色 + 挡边色圆环），盖住两段带子的接缝/箭头端头。
-pub fn belt_corner_block(d: &mut dyn DrawContext, c: [f32; 2], width: f32, colors: (u32, u32, u32)) {
-    let (band, _, edge) = colors;
-    let r = (width * 0.5).max(1.0);
-    fill_circle(d, c[0], c[1], r, band);
-    let ew = (width * 0.16).clamp(1.0, 2.6);
-    stroke_circle(d, c[0], c[1], r, (r - ew).max(0.5), edge, 14);
-}
-
-/// 画一条完整的运输带连线（端口 -> 端口）：底带 + 弱挡边 + 端口接头 + 转角连接块 + 连续人字箭头 + 末端箭头。
-/// `start_port` / `end_port` 都是节点外圈边界点（不穿进节点）。
+/// 画一条完整的直连运输带（源端口 -> 目标端口）：一条直线带体 + 两侧弱挡边
+/// + 沿带子方向连续的人字箭头 + 末端箭头。
+/// `start_port` / `end_port` 都是两节点圆周边缘点（不穿进节点）；
+/// 不再画圆形接头块，带体从端口平滑连续到箭头端。
 /// 返回人字箭头总数（测试用）。
 pub fn draw_belt_edge(
     d: &mut dyn DrawContext,
@@ -1506,36 +1558,12 @@ pub fn draw_belt_edge(
     if segs.is_empty() {
         return 0;
     }
-    let corners = belt_corners(&segs);
-    let half = width * 0.5;
-    let mut stripes = 0usize;
-    // 1) 带体 + 挡边（内部接缝端外伸，端口端不外伸，绝不穿节点）
-    for (i, (p0, p1)) in segs.iter().enumerate() {
-        let m0 = if i > 0 { half } else { 0.0 };
-        let m1 = if i + 1 < segs.len() { half } else { 0.0 };
-        let ext = [i > 0, i + 1 < segs.len()];
-        stripes += belt_segment(d, *p0, *p1, width, colors, [m0, m1], ext);
+    let mut chevrons = 0usize;
+    // 1) 带体 + 弱挡边 + 连续人字箭头（端口端不外伸，绝不穿节点）
+    for (p0, p1) in segs.iter() {
+        chevrons += belt_segment(d, *p0, *p1, width, colors, [0.0, 0.0], [false, false]);
     }
-    // 2) 转角连接块（盖住两段接缝，统一带厚；分叉/汇聚共用同一块）
-    for c in &corners {
-        belt_corner_block(d, *c, width, colors);
-    }
-    // 3) 端口接头：同一端口分出的多条带子共用这块，盖住人字箭头端头
-    let (s0, s1) = segs[0];
-    let sdx = s1[0] - s0[0];
-    let sdy = s1[1] - s0[1];
-    let slen = sdx.hypot(sdy);
-    if slen > 0.001 {
-        let ux = sdx / slen;
-        let uy = sdy / slen;
-        belt_corner_block(
-            d,
-            [start_port[0] + ux * half, start_port[1] + uy * half],
-            width,
-            colors,
-        );
-    }
-    // 4) 箭头：沿最后一段方向，尖端落在目标端口前一点（不压节点文字）
+    // 2) 末端箭头：沿带子方向，尖端落在目标端口前一点（不压节点文字）
     let last = segs[segs.len() - 1];
     let dir = [last.1[0] - last.0[0], last.1[1] - last.0[1]];
     let dlen = dir[0].hypot(dir[1]);
@@ -1549,7 +1577,7 @@ pub fn draw_belt_edge(
         last.1[1] + dvec[1] * (arrow_sz - 0.5),
     ];
     arrow_head(d, tip, dvec, arrow_sz, colors.2);
-    stripes
+    chevrons
 }
 
 /// 锁图标（未解锁徽章 / 侧栏小图标）。
@@ -1810,7 +1838,7 @@ pub fn draw_screen(
             mi[2] + cull_pad * 2.0,
             mi[3] + cull_pad * 2.0,
         ];
-        // 运输带连线：细底带 + 连续人字箭头 + 末端箭头；完成绿、追踪金、未完成灰
+        // 运输带连线（两点直连）：细底带 + 连续人字箭头 + 末端箭头；完成绿、追踪金、未完成灰
         let belt_w = (7.0 * node_scale).clamp(4.0, 13.0);
         let arrow_sz = (6.5 * node_scale).clamp(4.0, 12.0);
         for (from_qi, to_qi) in &edges_c {
@@ -1830,8 +1858,12 @@ pub fn draw_screen(
             ));
             let kind = edge_kind(done, on_path);
             let colors = edge_colors(kind);
-            let start = node_port_right(a.center, a.radius + 1.0);
-            let end = node_port_left(b.center, b.radius + 1.0);
+            let (start, end) = direct_ports(
+                a.center,
+                b.center,
+                a.radius + 1.0,
+                b.radius + 1.0,
+            );
             draw_belt_edge(md, start, end, belt_w, arrow_sz, colors);
         }
 
@@ -1918,24 +1950,28 @@ pub fn draw_screen(
             draw_node_badge(md, bc, br, badge, l.ts);
 
             // 下方两行：标题 + 进度（百分比 / 分数）
-            let label_w = n.cell[2] - 4.0;
-            let title = fit_scaled(md, &q.title, label_w, l.ts * 0.76);
+            // 标签宽度封顶 NODE_LABEL_W（世界 px 的 44*node_scale）：直连斜线需要走廊，
+            // 标签太宽会被别条斜线压住（几何单测 `direct_edges_clear_nodes_and_labels` 锁住）。
+            // 字号也跟 node_scale 一起缩放（zoom<1 时文字变小），否则缩小时文字世界尺寸变大又会撞上斜线。
+            let label_w = (n.cell[2] - 4.0).min(NODE_LABEL_W * node_scale);
+            let t_scale = node_scale * 0.76;
+            let title = fit_scaled(md, &q.title, label_w, t_scale);
             let tcol = if status == QuestStatus::Locked { COL_DIM } else { COL_TEXT };
-            let tw = md.text_width(&title) * l.ts * 0.76;
-            let ty = n.center[1] + n.radius + 1.5 * l.ts;
+            let tw = md.text_width(&title) * t_scale;
+            let ty = n.center[1] + n.radius + 1.5 * node_scale;
             md.text_scaled(
                 &title,
                 [n.center[0] - tw * 0.5, ty],
-                l.ts * 0.76,
+                t_scale,
                 tcol,
                 false,
             );
             let pl = progress_label(status, cur, q.objective.count);
-            let p_ts = l.ts * 0.72;
+            let p_ts = node_scale * 0.72;
             let pw = md.text_width(&pl) * p_ts;
             md.text_scaled(
                 &pl,
-                [n.center[0] - pw * 0.5, ty + 10.0 * l.ts],
+                [n.center[0] - pw * 0.5, ty + 10.0 * node_scale],
                 p_ts,
                 rcol,
                 false,
@@ -2311,7 +2347,7 @@ mod tests {
         let cat = catalog();
         let mut st = fresh_state(&cat);
         for ci in 0..cat.chapters.len() {
-            st.select_chapter(&cat, ci);
+            st.select_chapter(&cat, false, ci);
             let l = st.layout(&cat, false);
             assert_eq!(l.nodes.len(), chapter_quest_indices(&cat, ci).len());
             assert!(l.nodes.len() >= 4 && l.nodes.len() <= 8, "每章 4~8 个节点，章节 {ci} 实际 {}", l.nodes.len());
@@ -2344,6 +2380,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn direct_graph_fits_main_area_after_chapter_switch() {
+        // 直连斜线需要更大间距（24/16），大章节 zoom=1 会超出主区：切章后应自动适配到主区内。
+        let cat = catalog();
+        let mut st = fresh_state(&cat);
+        for ci in 0..cat.chapters.len() {
+            st.select_chapter(&cat, false, ci);
+            assert!(st.zoom <= 1.0 && st.zoom >= 0.5, "zoom 应在 0.5~1.0，实际 {}", st.zoom);
+            let l = st.layout(&cat, false);
+            for n in &l.nodes {
+                assert!(
+                    n.cell[0] >= l.main[0] - 0.5 && n.cell[0] + n.cell[2] <= l.main[0] + l.main[2] + 0.5,
+                    "章节 {ci} 节点超出主区水平范围"
+                );
+                // 标签两行在节点下方（约 20*node_scale），同样要留在主区内
+                assert!(
+                    n.cell[1] >= l.main[1] - 0.5,
+                    "章节 {ci} 节点超出主区上沿"
+                );
+                assert!(
+                    n.cell[1] + n.cell[3] <= l.main[1] + l.main[3] + 22.0,
+                    "章节 {ci} 节点超出主区下沿"
+                );
+            }
+        }
+        // 1:1 按钮仍能把缩放复位到 1.0
+        st.select_chapter(&cat, false, 3);
+        let zres = center(st.layout(&cat, false).zoom_res);
+        st.on_press(&cat, false, zres);
+        st.on_release(&cat, false, zres, 700);
+        assert!((st.zoom - 1.0).abs() < 0.001, "1:1 应复位缩放");
     }
 
     #[test]
@@ -2532,61 +2601,69 @@ mod tests {
         let stripes = draw_belt_edge(&mut d, [0.0, 0.0], [120.0, 0.0], 8.0, 7.0, BELT_PENDING);
         assert!(stripes >= 4, "运输带应有多枚人字箭头，实际 {stripes}");
         assert!(d.quads > stripes + 3, "运输带应含带体/挡边/箭头 quad，实际 {}", d.quads);
-        // 正交折线路径：同高两端口 -> 单段；不同高度 -> 3 段
+        // 直连路径：无论同高还是跨行斜连，永远单段两点直连（不凑直角）
         let one = belt_route([0.0, 0.0], [100.0, 0.0], 7.0);
         assert_eq!(one.len(), 1);
-        let three = belt_route([0.0, 0.0], [100.0, 60.0], 7.0);
-        assert_eq!(three.len(), 3, "跨行应走正交三段");
-        assert!(three[0].1[1] == 0.0, "第一段水平");
-        assert!((three[1].0[0] - three[1].1[0]).abs() < 0.01, "第二段竖直");
+        let diag = belt_route([0.0, 0.0], [100.0, 60.0], 7.0);
+        assert_eq!(diag.len(), 1, "跨行必须直连单段，不得拆成横->竖->横");
+        let (ds, de) = diag[0];
+        assert!((ds[0]).abs() < 0.01 && (ds[1]).abs() < 0.01, "起点就是源端口");
+        // 末端在目标端口前留箭头位：距目标端口 <= arrow
+        let gap = (100.0 - de[0]).hypot(60.0 - de[1]);
+        assert!(gap <= 7.0 + 0.01 && gap >= 6.0, "末端应停在目标端口前一个箭头距离，实际 {gap}");
+        // 直连只产生单段（无内部顶点可当转角，因此不会有转角块）
+        assert_eq!(diag.len(), 1, "直连不得拆段");
     }
 
     #[test]
-    fn belt_corners_are_continuous_with_joint_blocks_and_ports_on_node_edge() {
-        // 1) 端口从节点外圈开始，不穿进节点
-        let c = [100.0, 50.0];
-        let r = 23.0;
-        let pr = node_port_right(c, r);
-        let pl = node_port_left(c, r);
-        assert!((pr[0] - (c[0] + r)).abs() < 0.01 && pr[1] == c[1], "右端口应在节点外圈右缘");
-        assert!((pl[0] - (c[0] - r)).abs() < 0.01 && pl[1] == c[1], "左端口应在节点外圈左缘");
-        assert!((pr[0] - c[0]).hypot(pr[1] - c[1]) >= r - 0.01, "端口不得在圆内");
-        // 2) 正交折线端点严格首尾相接（同一顶点 -> 转角连续、无空隙/重叠）
+    fn direct_ports_sit_on_circle_edge_and_edges_are_single_straight_segments() {
+        // 1) 直连端口按连线方向落在两圆周边缘，不穿进节点
+        let ca = [100.0, 50.0];
+        let cb = [180.0, 120.0];
+        let ra = 23.0;
+        let rb = 23.0;
+        let (pa, pb) = direct_ports(ca, cb, ra, rb);
+        let da = (pa[0] - ca[0]).hypot(pa[1] - ca[1]);
+        let db = (pb[0] - cb[0]).hypot(pb[1] - cb[1]);
+        assert!((da - ra).abs() < 0.01, "源端口应在源节点圆周上，实际距圆心 {da}");
+        assert!((db - rb).abs() < 0.01, "目标端口应在目标节点圆周上，实际距圆心 {db}");
+        // 端口必须在两圆心连线上（方向一致）
+        let ux = (cb[0] - ca[0]) / (cb[0] - ca[0]).hypot(cb[1] - ca[1]);
+        let uy = (cb[1] - ca[1]) / (cb[0] - ca[0]).hypot(cb[1] - ca[1]);
+        assert!((pa[0] - (ca[0] + ux * ra)).abs() < 0.01 && (pa[1] - (ca[1] + uy * ra)).abs() < 0.01);
+        // 水平同层：退化为正左右端口
+        let (hl, hr) = direct_ports([0.0, 0.0], [100.0, 0.0], 23.0, 23.0);
+        assert!((hl[0] - 23.0).abs() < 0.01 && hl[1].abs() < 0.01);
+        assert!((hr[0] - 77.0).abs() < 0.01 && hr[1].abs() < 0.01);
+
+        // 2) 直连永远单段、无内部转角顶点
         let segs = belt_route([10.0, 20.0], [180.0, 120.0], 7.0);
-        assert!(segs.len() >= 2, "跨行应有转角");
-        for i in 0..segs.len() - 1 {
-            let a_end = segs[i].1;
-            let b_start = segs[i + 1].0;
-            assert!(
-                (a_end[0] - b_start[0]).abs() < 0.001 && (a_end[1] - b_start[1]).abs() < 0.001,
-                "相邻线段端点必须重合：{a_end:?} vs {b_start:?}"
-            );
-        }
-        // 转角顶点数量 = 段数 - 1
-        let corners = belt_corners(&segs);
-        assert_eq!(corners.len(), segs.len() - 1, "转角数应为段数 - 1");
-        // 3) 带体只向内部接缝外伸，端口端不外伸（不穿节点）
-        //    用 quad 计数验证：三段折线应比单段多画出转角块 + 挡边
+        assert_eq!(segs.len(), 1, "直连应单段");
+        assert_eq!(segs.len(), 1, "直连单段无转角");
+
+        // 3) 无圆形接头块：整条直连只由带体/挡边/箭头组成
+        //    （每枚人字箭头 2 quad + 带体 1 + 两侧挡边 2 + 末端箭头 1）
+        let mut d = CountingDraw::default();
+        let n = draw_belt_edge(&mut d, [10.0, 20.0], [180.0, 120.0], 8.0, 7.0, BELT_PENDING);
+        assert!(n > 0, "斜向直连也要有人字箭头");
+        assert_eq!(d.quads, n * 2 + 4, "直连不得多画转角块/接头块：quads={} 箭头={}", d.quads, n);
+        assert_eq!(d.fills, 0, "直连不再画任何 fill 圆块（无圆形 O 接头）");
+
+        // 4) 水平单段与斜向单段结构一致（都不靠额外块撑数量）
         let mut d1 = CountingDraw::default();
         let s1 = draw_belt_edge(&mut d1, [10.0, 20.0], [180.0, 20.0], 8.0, 7.0, BELT_PENDING);
-        let mut d3 = CountingDraw::default();
-        let s3 = draw_belt_edge(&mut d3, [10.0, 20.0], [180.0, 120.0], 8.0, 7.0, BELT_PENDING);
-        assert!(s1 > 0 && s3 > 0, "单段与折线都应有箭头");
-        // 折线多了转角连接块（fill 圆 + quad 环）与更多挡边
-        assert!(d3.fills > d1.fills, "转角应画圆形连接块（fill 扫描线）");
-        assert!(d3.quads > d1.quads, "转角应画挡边圆环与额外段");
-        // 4) 转角连接块覆盖接缝：块半径 >= 半带厚
-        let mut dc = CountingDraw::default();
-        belt_corner_block(&mut dc, [50.0, 50.0], 8.0, BELT_DONE);
-        assert!(dc.fills >= 6, "转角块应由多条 fill 扫描线近似圆");
-        assert!(dc.quads >= 10, "转角块挡边应由多段 quad 近似圆环");
-        // 5) 分叉共用同一端口：两条边从同一点出发（同一 a.center/a.radius）
+        assert!(s1 > 0);
+        assert_eq!(d1.fills, 0, "水平直连同样无圆块");
+        assert_eq!(d1.quads, s1 * 2 + 4);
+
+        // 5) 分叉共用同一端口：同一对圆心半径算出的端口一致
         let a_center = [0.0, 0.0];
-        let a_r = 23.0;
-        let p1 = node_port_right(a_center, a_r);
-        let p2 = node_port_right(a_center, a_r);
+        let b_center = [100.0, 0.0];
+        let p1 = direct_ports(a_center, b_center, 23.0, 23.0).0;
+        let p2 = direct_ports(a_center, b_center, 23.0, 23.0).0;
         assert_eq!(p1, p2, "同一端口分出的两条带子起点必须一致");
-        // 6) 箭头不压节点：尖端落在目标端口之前（<= 端口 x）
+
+        // 6) 箭头不压节点：尖端落在目标端口之前（<= 端口）
         let end_port = [200.0, 0.0];
         let segs2 = belt_route([0.0, 0.0], end_port, 7.0);
         let last = segs2[segs2.len() - 1];
@@ -2635,15 +2712,40 @@ mod tests {
             [false, false],
         );
         assert_eq!(nm, 0, "两端 margin 吃满后不得再画箭头");
+        // 斜向段：箭头同样沿斜线方向前进（把段方向反过来，箭头也反向）
+        let mut da = CountingDraw::default();
+        let na = belt_segment(
+            &mut da,
+            [0.0, 0.0],
+            [100.0, 100.0],
+            8.0,
+            BELT_PENDING,
+            [0.0, 0.0],
+            [false, false],
+        );
+        let mut db = CountingDraw::default();
+        let nb = belt_segment(
+            &mut db,
+            [100.0, 100.0],
+            [0.0, 0.0],
+            8.0,
+            BELT_PENDING,
+            [0.0, 0.0],
+            [false, false],
+        );
+        assert!(na >= 2 && nb >= 2, "斜向直连带子也要有箭头，实际 {na}/{nb}");
+        assert_eq!(na, nb, "反向后箭头数量不变（只是方向相反）");
     }
 
     #[test]
-    fn orthogonal_belt_edges_clear_other_nodes_and_labels() {
-        // 用真实任务数据逐章校验走线：正交折线连线不得穿过其它节点圆，也不得压住其它节点的标题/进度标签。
-        // （两点直连方案在「夜之试炼」「深岩宝藏」两章会斜穿其它节点标签，故此测试锁住正交折线走线。）
+    fn direct_edges_clear_other_nodes_and_labels() {
+        // 用真实 23 个任务数据逐章校验直连走线：
+        // 直连线不得穿过其它节点圆，也不得压住其它节点下方标签（标题 + 进度）。
         let cat = catalog();
+        let mut total_edges = 0usize;
         for ci in 0..cat.chapters.len() {
             let (world, edges) = chapter_world_layout(&cat, ci);
+            assert!(!edges.is_empty(), "章节 {ci} 应有依赖边");
             let cen = |qi: usize| -> [f32; 2] {
                 let w = world
                     .iter()
@@ -2652,55 +2754,65 @@ mod tests {
                 [w.wx + CELL_W * 0.5, w.wy + NODE_R + 1.0]
             };
             for (a, b) in &edges {
-                let ca = cen(*a);
-                let cb = cen(*b);
-                let start = node_port_right(ca, NODE_R + 1.0);
-                let end_port = node_port_left(cb, NODE_R + 1.0);
-                let segs = belt_route(start, end_port, 6.5);
-                for (p0, p1) in &segs {
-                    let dx = p1[0] - p0[0];
-                    let dy = p1[1] - p0[1];
-                    let l2 = dx * dx + dy * dy;
-                    for w in &world {
-                        if w.qi == *a || w.qi == *b {
-                            continue;
-                        }
-                        let c = [w.wx + CELL_W * 0.5, w.wy + NODE_R + 1.0];
-                        // 线段到该节点的最近距离
-                        let t = if l2 <= 1e-6 {
-                            0.0
-                        } else {
-                            (((c[0] - p0[0]) * dx + (c[1] - p0[1]) * dy) / l2).clamp(0.0, 1.0)
-                        };
-                        let near = [p0[0] + dx * t, p0[1] + dy * t];
-                        let dist = (c[0] - near[0]).hypot(c[1] - near[1]);
-                        if t > 0.02 && t < 0.98 {
-                            assert!(
-                                dist >= NODE_R - 1.0,
-                                "章节 {ci} 连线 {a}->{b} 穿过节点 {}：dist={dist}",
-                                w.qi
-                            );
-                        }
-                        // 节点正下方两行文字区不得被连线压住
-                        let mut k = 1;
-                        while k < 60 {
-                            let u = k as f32 / 60.0;
-                            let x = p0[0] + dx * u;
-                            let y = p0[1] + dy * u;
-                            assert!(
-                                !(x >= c[0] - 26.0
-                                    && x <= c[0] + 26.0
-                                    && y >= c[1] + NODE_R - 2.0
-                                    && y <= c[1] + NODE_R + 22.0),
-                                "章节 {ci} 连线 {a}->{b} 压住节点 {} 的标签",
-                                w.qi
-                            );
-                            k += 1;
-                        }
+                total_edges += 1;
+                let (pa, pb) = direct_ports(cen(*a), cen(*b), NODE_R + 1.0, NODE_R + 1.0);
+                // 端口在各自圆周上
+                let da = (pa[0] - cen(*a)[0]).hypot(pa[1] - cen(*a)[1]);
+                let db = (pb[0] - cen(*b)[0]).hypot(pb[1] - cen(*b)[1]);
+                assert!((da - (NODE_R + 1.0)).abs() < 0.01, "章节 {ci} 端口不在源圆周上");
+                assert!((db - (NODE_R + 1.0)).abs() < 0.01, "章节 {ci} 端口不在目标圆周上");
+                let segs = belt_route(pa, pb, 6.5);
+                assert_eq!(segs.len(), 1, "章节 {ci} 连线 {a}->{b} 必须直连单段");
+                let (p0, p1) = segs[0];
+                let dx = p1[0] - p0[0];
+                let dy = p1[1] - p0[1];
+                let l2 = dx * dx + dy * dy;
+                for w in &world {
+                    if w.qi == *a || w.qi == *b {
+                        continue;
+                    }
+                    let c = [w.wx + CELL_W * 0.5, w.wy + NODE_R + 1.0];
+                    // 线段到该节点圆心的最近距离
+                    let t = if l2 <= 1e-6 {
+                        0.0
+                    } else {
+                        (((c[0] - p0[0]) * dx + (c[1] - p0[1]) * dy) / l2).clamp(0.0, 1.0)
+                    };
+                    let near = [p0[0] + dx * t, p0[1] + dy * t];
+                    let dist = (c[0] - near[0]).hypot(c[1] - near[1]);
+                    if t > 0.02 && t < 0.98 {
+                        assert!(
+                            dist >= NODE_R + 1.0,
+                            "章节 {ci} 直连线 {a}->{b} 穿过节点 {}：dist={dist}",
+                            w.qi
+                        );
+                    }
+                    // 节点正下方标签矩形（宽 NODE_LABEL_W、高 20）不得被连线压住
+                    let lab = [
+                        c[0] - NODE_LABEL_W * 0.5,
+                        c[1] + NODE_R + 1.0,
+                        NODE_LABEL_W,
+                        20.0,
+                    ];
+                    let mut k = 0;
+                    while k <= 120 {
+                        let u = k as f32 / 120.0;
+                        let x = p0[0] + dx * u;
+                        let y = p0[1] + dy * u;
+                        assert!(
+                            !(x >= lab[0]
+                                && x <= lab[0] + lab[2]
+                                && y >= lab[1]
+                                && y <= lab[1] + lab[3]),
+                            "章节 {ci} 直连线 {a}->{b} 压住节点 {} 的标签",
+                            w.qi
+                        );
+                        k += 1;
                     }
                 }
             }
         }
+        assert!(total_edges >= 20, "应覆盖全部 23 任务里的至少 20 条边，实际 {total_edges}");
     }
 
     #[test]
