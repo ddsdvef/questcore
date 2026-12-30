@@ -11,9 +11,11 @@
 //! - 顶部安全区：避开启动器左上 H/... 与右上 Back 按钮；当前「组 · 章节」标题居中显示在安全区里。
 //! - 触摸手势：按下只记录候选；拖动累计位移 ≥7px 取消本次点按；松开时位移 <7px 且仍落在原目标才触发。
 //! - 手机纵向滑动会被 Sunrise 的 TouchPointer 判成 Scroll（只发滚轮），`screen_mouse_dragged_pre`
-//!   拖动不可靠，因此在画布左下角另加方向平移按钮（↑↓←→ 居中）兜底；鼠标拖动与滚轮缩放照常保留。
+//!   拖动不可靠，因此主画布把 scroll / 触摸滑动直接当作**平移**（不再缩放），方向跟随手指；
+//!   缩放只由右下角 − / 1:1 / + 按钮负责，平移复位只由左下角 ◎ 回中按钮负责。
 //! - 未解锁节点保留物品图标，只在右下角叠小锁徽章（不替换成大锁头）。
-//! - 依赖连线是「运输带/传送带」风格：粗带 + 斜纹分段 + 方向箭头；完成绿、追踪金、未完成灰。
+//! - 依赖连线是「运输带/传送带」风格：细底带 + 两侧挡边 + 沿通路方向连续的人字形箭头 + 末端箭头；
+//!   正交折线走线（端口在圆周、内部接缝外伸、转角圆形连接块补缝）；完成绿、追踪金、未完成灰。
 //! - 领取/追踪命令一律发送**短任务 id**（`craft_planks`），服务端 `canon_id` 自动补 `questcore:`。
 //! - 关闭界面不再放屏幕内按钮：使用启动器原生 Back / Esc（`screen_key_pressed_pre`）。
 //! - DrawContext 没有 circle/line API：圆与圆环用 `fill` 扫描线 + `quad` 扇形近似，线段用 `quad`。
@@ -34,8 +36,10 @@ pub const DRAG_THRESHOLD: f32 = 7.0;
 pub const BANNER_TICKS: u32 = 50; // 20 tick/s -> 50 tick = 2.5 秒
 /// 滚轮 / 触摸滑动每 1.0 单位 scroll 的平移像素（再乘 `scroll_sensitivity`）。
 pub const PAN_SCROLL_STEP: f32 = 34.0;
-/// 顶部安全区基础高度（ts=1）：避开左上 H/... 与右上 Back。
-pub const TOP_SAFE: f32 = 26.0;
+/// 顶部安全区基础高度（ts=1）：实机测得上排原生按钮（左上 H/... 与右上 Back）下沿约在 40px，
+/// 取 42px 让任务书面板/侧栏/画布整体从按钮下方开始，标题居中放在这段安全区里。
+/// 注意：HUD 仍在右上 y=6（`hud::HUD_TOP_Y`），与这里的安全区是两套东西，互不影响。
+pub const TOP_SAFE: f32 = 42.0;
 
 const COL_BACKDROP: u32 = 0xE60A0D14;
 const COL_PANEL: u32 = 0xF0161B26;
@@ -58,7 +62,7 @@ const COL_RING_INPROG: u32 = 0xFF4A90E2;
 const COL_RING_READY: u32 = 0xFFFFD866;
 const COL_RING_DONE: u32 = 0xFF6EDB8A;
 
-/// 运输带（传送带）连线配色：`(带体, 斜纹, 箭头)`。
+/// 运输带（传送带）连线配色：`(带体, 连续人字箭头, 末端箭头)`。
 pub const BELT_TRACKED: (u32, u32, u32) = (0xFF6E5622, 0xFFE0B84C, 0xFFFFE9A3);
 pub const BELT_DONE: (u32, u32, u32) = (0xFF2B5A38, 0xFF7CE38B, 0xFFB7F5C2);
 pub const BELT_PENDING: (u32, u32, u32) = (0xFF2A3242, 0xFF5A6880, 0xFF8894AA);
@@ -354,7 +358,7 @@ pub fn edge_kind(done: bool, on_track: bool) -> EdgeKind {
     }
 }
 
-/// 运输带配色 `(带体, 斜纹, 箭头)`。
+/// 运输带配色 `(带体, 连续人字箭头, 末端箭头)`。
 pub fn edge_colors(kind: EdgeKind) -> (u32, u32, u32) {
     match kind {
         EdgeKind::Tracked => BELT_TRACKED,
@@ -368,7 +372,7 @@ pub fn compute_layout(sw: f32, sh: f32, big: bool, cat: &QuestCatalog, st: &UiSt
     let row_h = if big { 28.0 } else { 22.0 };
 
     // 顶部安全区：避开左上 H/... 与右上 Back；标题居中放在安全区里。
-    let top_safe = (TOP_SAFE * ts).max(24.0);
+    let top_safe = (TOP_SAFE * ts).max(28.0);
     let edge = 4.0;
     let side_safe = (70.0 * ts).min(sw * 0.24).max(8.0);
     let title_bar = [
@@ -1378,8 +1382,9 @@ pub fn node_port_left(center: [f32; 2], radius: f32) -> [f32; 2] {
     [center[0] - radius, center[1]]
 }
 
-/// 运输带一段：粗带 + 两侧深色挡边 + 45° 斜纹分段（斜纹可跳过两端 `margin` 像素，给转角块留位）。
-/// 返回本段斜纹数量（测试用）。
+/// 运输带一段：底带 + 两侧挡边 + 沿通路方向连续的人字形箭头
+/// （横段朝右、竖段朝下，随段轴向自动转向）。人字箭头可跳过两端 `margin` 像素，
+/// 给转角连接块与端口接头留位。返回本段人字箭头数量（测试用）。
 pub fn belt_segment(
     d: &mut dyn DrawContext,
     a: [f32; 2],
@@ -1389,7 +1394,7 @@ pub fn belt_segment(
     margin: [f32; 2],
     ext: [bool; 2],
 ) -> usize {
-    let (band, stripe, edge) = colors;
+    let (band, chev, edge) = colors;
     let dx = b[0] - a[0];
     let dy = b[1] - a[1];
     let len = dx.hypot(dy);
@@ -1407,8 +1412,8 @@ pub fn belt_segment(
     let a2 = [a[0] - ux * e0, a[1] - uy * e0];
     let b2 = [b[0] + ux * e1, b[1] + uy * e1];
     stroke_line(d, a2, b2, width, band);
-    // 两侧深色边（传送带挡边）
-    let ew = (width * 0.16).clamp(1.0, 2.6);
+    // 两侧弱挡边（细线，弱化管道感）
+    let ew = (width * 0.12).clamp(0.8, 2.0);
     stroke_line(
         d,
         [a2[0] + px * hw, a2[1] + py * hw],
@@ -1423,23 +1428,25 @@ pub fn belt_segment(
         ew,
         edge,
     );
-    // 斜纹分段（45° 小段，统一间距；两端避开 margin 以免和转角块/箭头穿模）
-    let step = (width * 0.95).clamp(4.5, 11.0);
-    let slant = width * 0.55;
-    let sw = (width * 0.20).clamp(1.2, 2.8);
+    // 沿轴向连续人字形箭头：翼展垂直于通路，尖端朝通路前进方向
+    let step = (width * 1.7).clamp(9.0, 16.0);
+    let cw = width * 0.62; // 箭头纵深
+    let ch = width * 0.72; // 翼展
+    let sw = (width * 0.16).clamp(1.0, 2.2);
     let t0 = margin[0].max(0.0);
     let t1 = len - margin[1].max(0.0);
-    let mut t = t0;
+    let mut t = t0 + step * 0.5;
     let mut n = 0usize;
-    while t < t1 - 0.5 {
+    while t < t1 - 2.0 {
         let cx = a[0] + ux * t;
         let cy = a[1] + uy * t;
-        let p0 = [cx + px * hw * 0.86, cy + py * hw * 0.86];
-        let p1 = [
-            cx + ux * slant - px * hw * 0.86,
-            cy + uy * slant - py * hw * 0.86,
-        ];
-        stroke_line(d, p0, p1, sw, stripe);
+        let bx = cx - ux * cw;
+        let by = cy - uy * cw;
+        let tip = [cx + ux * cw * 0.35, cy + uy * cw * 0.35];
+        let w1 = [bx + px * ch * 0.5, by + py * ch * 0.5];
+        let w2 = [bx - px * ch * 0.5, by - py * ch * 0.5];
+        stroke_line(d, w1, tip, sw, chev);
+        stroke_line(d, w2, tip, sw, chev);
         n += 1;
         t += step;
     }
@@ -1475,7 +1482,7 @@ pub fn belt_corners(segs: &[([f32; 2], [f32; 2])]) -> Vec<[f32; 2]> {
     out
 }
 
-/// 转角连接块：圆形补块（带体色 + 挡边色圆环），盖住两段带子的接缝/斜纹端头。
+/// 转角连接块：圆形补块（带体色 + 挡边色圆环），盖住两段带子的接缝/箭头端头。
 pub fn belt_corner_block(d: &mut dyn DrawContext, c: [f32; 2], width: f32, colors: (u32, u32, u32)) {
     let (band, _, edge) = colors;
     let r = (width * 0.5).max(1.0);
@@ -1484,9 +1491,9 @@ pub fn belt_corner_block(d: &mut dyn DrawContext, c: [f32; 2], width: f32, color
     stroke_circle(d, c[0], c[1], r, (r - ew).max(0.5), edge, 14);
 }
 
-/// 画一条完整的运输带连线（端口 -> 端口）：带体 + 挡边 + 端口接头 + 转角连接块 + 统一斜纹 + 箭头。
+/// 画一条完整的运输带连线（端口 -> 端口）：底带 + 弱挡边 + 端口接头 + 转角连接块 + 连续人字箭头 + 末端箭头。
 /// `start_port` / `end_port` 都是节点外圈边界点（不穿进节点）。
-/// 返回斜纹总数（测试用）。
+/// 返回人字箭头总数（测试用）。
 pub fn draw_belt_edge(
     d: &mut dyn DrawContext,
     start_port: [f32; 2],
@@ -1513,7 +1520,7 @@ pub fn draw_belt_edge(
     for c in &corners {
         belt_corner_block(d, *c, width, colors);
     }
-    // 3) 端口接头：同一端口分出的多条带子共用这块，盖住斜纹端头
+    // 3) 端口接头：同一端口分出的多条带子共用这块，盖住人字箭头端头
     let (s0, s1) = segs[0];
     let sdx = s1[0] - s0[0];
     let sdy = s1[1] - s0[1];
@@ -1786,8 +1793,6 @@ pub fn draw_screen(
     let mi = l.main;
     let nodes_c = l.nodes.clone();
     let edges_c = l.edges.clone();
-    let scale = l.ts * 1.0_f32.max(0.0); // 仅用于宽度参考
-    let _ = scale;
     let zoom_now = {
         let g = ui_state().lock();
         g.map(|s| s.zoom.clamp(0.5, 2.5)).unwrap_or(1.0)
@@ -1805,7 +1810,7 @@ pub fn draw_screen(
             mi[2] + cull_pad * 2.0,
             mi[3] + cull_pad * 2.0,
         ];
-        // 运输带连线：粗带 + 斜纹 + 箭头；完成绿、追踪金、未完成灰
+        // 运输带连线：细底带 + 连续人字箭头 + 末端箭头；完成绿、追踪金、未完成灰
         let belt_w = (7.0 * node_scale).clamp(4.0, 13.0);
         let arrow_sz = (6.5 * node_scale).clamp(4.0, 12.0);
         for (from_qi, to_qi) in &edges_c {
@@ -1938,7 +1943,7 @@ pub fn draw_screen(
         }
     });
 
-    // 方向平移按钮（画布左下角兜底：触摸拖动不可靠时用）
+    // 画布按钮：左下 ◎ 回中，右下 − / 1:1 / + 缩放（方向平移交给滑动/拖动）
     let draws_btn = |d: &mut dyn DrawContext, r: [f32; 4], label: &str, hot: bool| {
         draw_panel(d, r, if hot { COL_BTN_GOLD } else { COL_BTN }, COL_PANEL_EDGE);
         draw_centered_text(d, r, label, l.ts * 0.9, COL_TEXT);
@@ -2499,7 +2504,7 @@ mod tests {
 
     #[test]
     fn belt_edges_use_done_green_tracked_gold_pending_gray_and_draw_stripes() {
-        // 配色：完成绿、追踪金、未完成灰（看亮色斜纹/箭头）
+        // 配色：完成绿、追踪金、未完成灰（看亮色人字箭头/末端箭头）
         let rgb = |c: u32| (((c >> 16) & 0xFF) as i32, ((c >> 8) & 0xFF) as i32, (c & 0xFF) as i32);
         let (_, stripe_done, _) = edge_colors(EdgeKind::Done);
         let (dr, dg, db) = rgb(stripe_done);
@@ -2522,10 +2527,10 @@ mod tests {
         assert_eq!(edge_kind(true, false), EdgeKind::Done);
         assert_eq!(edge_kind(false, false), EdgeKind::Pending);
         assert_eq!(edge_kind(false, true), EdgeKind::Tracked);
-        // 运输带真的画出粗带 + 斜纹 + 箭头（大量 quad，不是单线）
+        // 运输带真的画出底带 + 人字箭头 + 末端箭头（大量 quad，不是单线）
         let mut d = CountingDraw::default();
         let stripes = draw_belt_edge(&mut d, [0.0, 0.0], [120.0, 0.0], 8.0, 7.0, BELT_PENDING);
-        assert!(stripes >= 5, "运输带应有多个斜纹分段，实际 {stripes}");
+        assert!(stripes >= 4, "运输带应有多枚人字箭头，实际 {stripes}");
         assert!(d.quads > stripes + 3, "运输带应含带体/挡边/箭头 quad，实际 {}", d.quads);
         // 正交折线路径：同高两端口 -> 单段；不同高度 -> 3 段
         let one = belt_route([0.0, 0.0], [100.0, 0.0], 7.0);
@@ -2566,7 +2571,7 @@ mod tests {
         let s1 = draw_belt_edge(&mut d1, [10.0, 20.0], [180.0, 20.0], 8.0, 7.0, BELT_PENDING);
         let mut d3 = CountingDraw::default();
         let s3 = draw_belt_edge(&mut d3, [10.0, 20.0], [180.0, 120.0], 8.0, 7.0, BELT_PENDING);
-        assert!(s1 > 0 && s3 > 0, "单段与折线都应有斜纹");
+        assert!(s1 > 0 && s3 > 0, "单段与折线都应有箭头");
         // 折线多了转角连接块（fill 圆 + quad 环）与更多挡边
         assert!(d3.fills > d1.fills, "转角应画圆形连接块（fill 扫描线）");
         assert!(d3.quads > d1.quads, "转角应画挡边圆环与额外段");
@@ -2587,6 +2592,115 @@ mod tests {
         let last = segs2[segs2.len() - 1];
         assert!(last.1[0] <= end_port[0] + 0.01, "箭头尾部不得越过目标端口");
         assert!(last.1[0] >= end_port[0] - 7.01, "箭头应紧贴目标端口前");
+    }
+
+    #[test]
+    fn belt_chevrons_follow_segment_direction_and_skip_port_margins() {
+        // 人字形箭头：每枚箭头由两条 quad 组成，沿段方向连续排列（横段朝右、竖段朝下）。
+        let mut d = CountingDraw::default();
+        let n = belt_segment(
+            &mut d,
+            [0.0, 0.0],
+            [100.0, 0.0],
+            8.0,
+            BELT_PENDING,
+            [0.0, 0.0],
+            [false, false],
+        );
+        assert!(n >= 4, "100px 水平段应有至少 4 枚人字箭头，实际 {n}");
+        // 每枚箭头 2 条 quad（两翼），带体 1 + 两侧挡边 2
+        assert_eq!(d.quads, n * 2 + 3, "人字箭头应为每翼一个 quad，带体/挡边另计");
+        // 竖向段同样画得出来（随段轴向转向，不依赖水平）
+        let mut dv = CountingDraw::default();
+        let nv = belt_segment(
+            &mut dv,
+            [0.0, 0.0],
+            [0.0, 100.0],
+            8.0,
+            BELT_PENDING,
+            [0.0, 0.0],
+            [false, false],
+        );
+        assert!(nv >= 4, "100px 竖直段应有至少 4 枚人字箭头，实际 {nv}");
+        assert_eq!(dv.quads, nv * 2 + 3, "竖向段同样只画带体/挡边/箭头");
+        // 端口 margin 内不画箭头：两端 margin 吃满后箭头数量归零
+        let mut dm = CountingDraw::default();
+        let nm = belt_segment(
+            &mut dm,
+            [0.0, 0.0],
+            [40.0, 0.0],
+            8.0,
+            BELT_PENDING,
+            [20.0, 20.0],
+            [false, false],
+        );
+        assert_eq!(nm, 0, "两端 margin 吃满后不得再画箭头");
+    }
+
+    #[test]
+    fn orthogonal_belt_edges_clear_other_nodes_and_labels() {
+        // 用真实任务数据逐章校验走线：正交折线连线不得穿过其它节点圆，也不得压住其它节点的标题/进度标签。
+        // （两点直连方案在「夜之试炼」「深岩宝藏」两章会斜穿其它节点标签，故此测试锁住正交折线走线。）
+        let cat = catalog();
+        for ci in 0..cat.chapters.len() {
+            let (world, edges) = chapter_world_layout(&cat, ci);
+            let cen = |qi: usize| -> [f32; 2] {
+                let w = world
+                    .iter()
+                    .find(|w| w.qi == qi)
+                    .expect("节点应在世界布局里");
+                [w.wx + CELL_W * 0.5, w.wy + NODE_R + 1.0]
+            };
+            for (a, b) in &edges {
+                let ca = cen(*a);
+                let cb = cen(*b);
+                let start = node_port_right(ca, NODE_R + 1.0);
+                let end_port = node_port_left(cb, NODE_R + 1.0);
+                let segs = belt_route(start, end_port, 6.5);
+                for (p0, p1) in &segs {
+                    let dx = p1[0] - p0[0];
+                    let dy = p1[1] - p0[1];
+                    let l2 = dx * dx + dy * dy;
+                    for w in &world {
+                        if w.qi == *a || w.qi == *b {
+                            continue;
+                        }
+                        let c = [w.wx + CELL_W * 0.5, w.wy + NODE_R + 1.0];
+                        // 线段到该节点的最近距离
+                        let t = if l2 <= 1e-6 {
+                            0.0
+                        } else {
+                            (((c[0] - p0[0]) * dx + (c[1] - p0[1]) * dy) / l2).clamp(0.0, 1.0)
+                        };
+                        let near = [p0[0] + dx * t, p0[1] + dy * t];
+                        let dist = (c[0] - near[0]).hypot(c[1] - near[1]);
+                        if t > 0.02 && t < 0.98 {
+                            assert!(
+                                dist >= NODE_R - 1.0,
+                                "章节 {ci} 连线 {a}->{b} 穿过节点 {}：dist={dist}",
+                                w.qi
+                            );
+                        }
+                        // 节点正下方两行文字区不得被连线压住
+                        let mut k = 1;
+                        while k < 60 {
+                            let u = k as f32 / 60.0;
+                            let x = p0[0] + dx * u;
+                            let y = p0[1] + dy * u;
+                            assert!(
+                                !(x >= c[0] - 26.0
+                                    && x <= c[0] + 26.0
+                                    && y >= c[1] + NODE_R - 2.0
+                                    && y <= c[1] + NODE_R + 22.0),
+                                "章节 {ci} 连线 {a}->{b} 压住节点 {} 的标签",
+                                w.qi
+                            );
+                            k += 1;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
